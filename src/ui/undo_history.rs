@@ -339,6 +339,11 @@ impl App {
                 Vec::new()
             }
         };
+        let changed = touched
+            .iter()
+            .flat_map(|(from, to)| [from.clone(), to.clone()])
+            .collect::<Vec<_>>();
+        self.forget_folder_sizes(&changed);
         for (index, pane) in self.panes.iter().enumerate() {
             let mut listing = pane.listing.borrow_mut();
             if listing.archive.is_some() || !affected.contains(&listing.path) {

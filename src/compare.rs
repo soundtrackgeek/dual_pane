@@ -403,12 +403,29 @@ fn classify(left: Option<&Entry>, right: Option<&Entry>) -> Difference {
     if a == 0 || b == 0 {
         return Difference::TimeUnavailable;
     }
-    match a.cmp(&b) {
+    let order = if same_moment(a, b) {
+        Ordering::Equal
+    } else {
+        a.cmp(&b)
+    };
+    match order {
         Ordering::Less => Difference::RightNewer,
         Ordering::Greater => Difference::LeftNewer,
         Ordering::Equal if left.size != right.size => Difference::DifferentSize,
         Ordering::Equal => Difference::SameMetadata,
     }
+}
+
+/// Some drives round dates when a file is copied to them. Treat two dates as equal when
+/// one of them is rounded and the other is within that rounding, so that a real edit
+/// moments later on an ordinary drive still counts as newer.
+fn same_moment(a: u64, b: u64) -> bool {
+    const SECOND: u64 = 10_000_000;
+    // FAT and ZIP, some network drives, and exFAT.
+    a == b
+        || [2 * SECOND, SECOND, SECOND / 100]
+            .into_iter()
+            .any(|step| a.abs_diff(b) < step && (a.is_multiple_of(step) || b.is_multiple_of(step)))
 }
 
 fn regular(entry: &Entry) -> bool {
@@ -692,6 +709,46 @@ mod tests {
         assert_eq!(
             result.copy_items(&plan).next().unwrap().destination_name,
             "same.txt"
+        );
+    }
+
+    #[test]
+    fn rounded_dates_match_but_quick_edits_do_not() {
+        const SECOND: u64 = 10_000_000;
+        // An ordinary NTFS date, and the same date as other drives store it.
+        let exact = 13_400_000_001 * SECOND + 1_234_567;
+        for step in [2 * SECOND, SECOND, SECOND / 100] {
+            let down = exact - exact % step;
+            for rounded in [down, down + step] {
+                assert!(same_moment(exact, rounded) && same_moment(rounded, exact));
+            }
+            assert!(!same_moment(exact, down + 2 * step));
+            assert!(!same_moment(down, down + step) || step < 2 * SECOND);
+        }
+        assert!(same_moment(exact, exact));
+        assert!(!same_moment(exact, exact + SECOND));
+        assert!(!same_moment(exact, exact + 1));
+
+        let file = |size, time: u64| Entry {
+            modified: FILETIME {
+                dwLowDateTime: time as u32,
+                dwHighDateTime: (time >> 32) as u32,
+            },
+            ..entry("a", size, 0, false)
+        };
+        let rounded = exact - exact % (2 * SECOND);
+        let compare = |a: Entry, b: Entry| classify(Some(&a), Some(&b));
+        assert_eq!(
+            compare(file(5, exact), file(5, rounded)),
+            Difference::SameMetadata
+        );
+        assert_eq!(
+            compare(file(5, exact), file(6, rounded)),
+            Difference::DifferentSize
+        );
+        assert_eq!(
+            compare(file(5, exact), file(5, exact + SECOND)),
+            Difference::RightNewer
         );
     }
 

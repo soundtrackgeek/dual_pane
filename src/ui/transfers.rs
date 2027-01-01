@@ -260,6 +260,14 @@ impl App {
             self.finish_clipboard_move(sequence);
         }
         *self.operation_status.borrow_mut() = note;
+        let mut changed = vec![request.paths[1].clone()];
+        for file in &request.files {
+            changed.push(request.paths[1].join(file.target()));
+            if matches!(action, Transfer::Move) {
+                changed.push(request.source_path(file));
+            }
+        }
+        self.forget_folder_sizes(&changed);
         for (index, pane) in self.panes.iter().enumerate() {
             let refresh = {
                 let listing = pane.listing.borrow();

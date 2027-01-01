@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-rc.22] - 2027-01-01
+
+### Fixed
+
+- **Compare folders** no longer shows identical files as newer when one side is on a drive that rounds dates, such as a FAT or exFAT USB stick. Edits made moments apart on ordinary drives still count as newer.
+- Calculated folder sizes now clear when Filehelm sees the folder change, instead of showing an outdated number. Sizes of other folders stay.
+
 ## [1.0.0-rc.21] - 2027-01-01
 
 ### Added

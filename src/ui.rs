@@ -208,6 +208,34 @@ struct Listing {
 }
 
 impl Listing {
+    /// Drops the calculated sizes of matching folders. Returns whether any were dropped.
+    fn forget_sizes(&mut self, changed: impl Fn(&[u16]) -> bool) -> bool {
+        let before = self.folder_sizes.len() + self.sizing_folders.len();
+        self.folder_sizes.retain(|name, _| !changed(name));
+        self.sizing_folders.retain(|name| !changed(name));
+        before != self.folder_sizes.len() + self.sizing_folders.len()
+    }
+
+    /// Drops the sizes of folders that are gone or have a new modified date.
+    fn forget_outdated_sizes(&mut self, entries: &[Entry]) {
+        if self.folder_sizes.is_empty() && self.sizing_folders.is_empty() {
+            return;
+        }
+        let dates = |entries: &[Entry]| {
+            entries
+                .iter()
+                .filter(|entry| entry.directory)
+                .map(|entry| (entry.name.clone(), entry.write_time()))
+                .collect::<HashMap<_, _>>()
+        };
+        let (before, after) = (dates(&self.entries), dates(entries));
+        self.forget_sizes(|name| {
+            after
+                .get(name)
+                .is_none_or(|date| before.get(name) != Some(date))
+        });
+    }
+
     fn ready(&self) -> bool {
         self.complete && !self.projecting && self.error.is_none()
     }
@@ -1082,6 +1110,7 @@ impl App {
             return;
         }
         let initial = listing.initial.is_some();
+        let changed = matches!(notice, Notice::Changed(_)).then(|| listing.path.clone());
         let refresh = match notice {
             Notice::Armed { reconcile } => {
                 listing.watch = WatchState::Active;
@@ -1099,6 +1128,9 @@ impl App {
             }
         };
         drop(listing);
+        if let Some(folder) = changed {
+            self.forget_folder_sizes(&[folder]);
+        }
         if initial {
             self.start_initial_scan(index);
         }
@@ -1189,6 +1221,7 @@ impl App {
         listing.loading = preview;
         let changed = match entries {
             Ok(entries) => {
+                listing.forget_outdated_sizes(&entries);
                 listing.entries = Arc::new(entries);
                 listing.complete = !preview;
                 listing.error = None;
@@ -1477,7 +1510,12 @@ impl App {
         }
         let sort_by_size = {
             let mut listing = pane.listing.borrow_mut();
-            listing.sizing_folders.remove(&result.name);
+            // The folder changed while it was being measured.
+            if !listing.sizing_folders.remove(&result.name)
+                && !listing.folder_sizes.contains_key(&result.name)
+            {
+                return;
+            }
             listing.folder_sizes.insert(result.name, result.size);
             listing.sort.column == Column::Size
         };
@@ -1485,6 +1523,35 @@ impl App {
         if sort_by_size {
             self.request_view(result.pane, true);
         } else {
+            unsafe {
+                let _ = InvalidateRect(Some(pane.list), None, false);
+            }
+            self.status_changed();
+        }
+    }
+
+    /// Drops the sizes of listed folders that contain any of the changed paths.
+    fn forget_folder_sizes(&self, changed: &[PathBuf]) {
+        for (index, pane) in self.panes.iter().enumerate() {
+            let mut listing = pane.listing.borrow_mut();
+            if listing.folder_sizes.is_empty() && listing.sizing_folders.is_empty() {
+                continue;
+            }
+            let names = changed
+                .iter()
+                .filter_map(|path| child_toward(&listing.path, path))
+                .collect::<HashSet<_>>();
+            if names.is_empty()
+                || !listing.forget_sizes(|name| names.contains(&folded(&name[..name.len() - 1])))
+            {
+                continue;
+            }
+            let sort_by_size = listing.sort.column == Column::Size;
+            drop(listing);
+            self.refresh_selection_summary(index);
+            if sort_by_size {
+                self.request_view(index, true);
+            }
             unsafe {
                 let _ = InvalidateRect(Some(pane.list), None, false);
             }
@@ -1856,6 +1923,7 @@ impl App {
                 MB_OK | MB_ICONWARNING,
             );
         }
+        self.forget_folder_sizes(&changes.folders);
         for index in 0..2 {
             let mut listing = self.panes[index].listing.borrow_mut();
             if !changes.folders.contains(&listing.path) {
@@ -2422,6 +2490,22 @@ impl App {
     }
 }
 
+fn folded(name: &[u16]) -> String {
+    String::from_utf16_lossy(name).to_lowercase()
+}
+
+/// The name inside `folder` that leads to `path`, ignoring case.
+fn child_toward(folder: &Path, path: &Path) -> Option<String> {
+    let fold =
+        |part: std::path::Component| folded(&part.as_os_str().encode_wide().collect::<Vec<_>>());
+    let mut parts = path.components().map(fold);
+    folder
+        .components()
+        .map(fold)
+        .all(|part| parts.next() == Some(part))
+        .then(|| parts.next())?
+}
+
 fn add_renames(renames: &mut Vec<Rename>, incoming: Vec<Rename>) {
     if renames.len() + incoming.len() > 128 {
         renames.clear();
@@ -2824,6 +2908,76 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_sizes_are_dropped_only_for_folders_that_changed() -> Result<()> {
+        let _apartment = shell::Apartment::enter()?;
+        let window = create_window()?;
+        let app = attach(window, &Workspace::default())?;
+        let key = |name: &str| wide(name).into_boxed_slice();
+        let folder = |name: &str, date| Entry {
+            name: key(name),
+            directory: true,
+            size: 0,
+            modified: FILETIME {
+                dwLowDateTime: date,
+                dwHighDateTime: 1,
+            },
+            attributes: 0,
+        };
+        let pane = &app.panes[0];
+        let reset = || {
+            let names = ["Docs", "Music", "Old"];
+            pane.listing.replace(Listing {
+                path: PathBuf::from(r"C:\Work"),
+                complete: true,
+                entries: Arc::new(names.map(|name| folder(name, 1)).into()),
+                folder_sizes: names.map(|name| (key(name), FolderSize::default())).into(),
+                ..Listing::default()
+            });
+        };
+        let known = || {
+            let listing = pane.listing.borrow();
+            ["Docs", "Music", "Old"].map(|name| listing.folder_sizes.contains_key(&key(name)))
+        };
+
+        // A refresh drops folders that changed or disappeared.
+        reset();
+        let request = pane.listing.borrow().request;
+        let entries = vec![folder("Docs", 1), folder("Music", 2)];
+        app.receive_directory(0, request, false, Ok(entries), None);
+        assert_eq!(known(), [true, false, false]);
+
+        // A change deeper down drops only the folder above it.
+        reset();
+        app.forget_folder_sizes(&[
+            PathBuf::from(r"c:\work\MUSIC\Albums\One"),
+            PathBuf::from(r"C:\Work"),
+            PathBuf::from(r"C:\Worker\Docs"),
+            PathBuf::from(r"D:\Work\Old"),
+        ]);
+        assert_eq!(known(), [true, false, true]);
+
+        // A size measured while its folder changed is not shown.
+        reset();
+        let measured = |name| SizeResult {
+            pane: 0,
+            location: pane.size_epoch.get(),
+            name: key(name),
+            size: FolderSize::default(),
+        };
+        {
+            let mut listing = pane.listing.borrow_mut();
+            listing.folder_sizes.clear();
+            listing.sizing_folders = [key("Docs"), key("Music")].into();
+        }
+        app.forget_folder_sizes(&[PathBuf::from(r"C:\Work\Music\a")]);
+        app.receive_folder_size(measured("Docs"));
+        app.receive_folder_size(measured("Music"));
+        assert_eq!(known(), [true, false, false]);
+        unsafe { DestroyWindow(window)? };
+        Ok(())
+    }
 
     #[test]
     fn altgr_characters_do_not_trigger_ctrl_shortcuts() -> Result<()> {
