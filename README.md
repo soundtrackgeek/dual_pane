@@ -76,6 +76,7 @@ Click a drive button above a pane’s path field to open that drive’s root in 
 | F3 | Preview the focused file in Quick View |
 | F5 / F6 | Queue a confirmed copy / move to the opposite pane. F5 extracts from a ZIP. |
 | Alt+F5 | Pack the selected disk files and folders into a new ZIP archive |
+| Alt+F9 | Unpack the selected ZIP, 7z, and RAR archives |
 | F7 | Create a folder in the active pane |
 | Delete | Confirm sending the selection to the Recycle Bin |
 | Shift+Alt+C | Copy the full path(s) of the selected items or active folder to the clipboard |
@@ -120,7 +121,22 @@ Select members and press **F5** to confirm extraction to the disk folder in the 
 
 Select disk files or folders and press **Alt+F5** (or choose **Pack to ZIP…** from the View or context menu) to create a new Deflate-compressed `.zip` archive in the opposite pane (or the active pane if the opposite pane is unavailable). Packing and extraction open the **Transfers** panel automatically with a live progress bar, bytes processed, estimated time remaining, cancellation, ZIP64 support for files over 4 GiB, and hidden atomic staging, and close the panel automatically once the transfer finishes cleanly. Packed files keep their modified dates. Junctions and symlinks are not packed; the job results list any that were skipped, and the panel stays open so you can review them.
 
-Browsing and extraction support read-only ZIP and ZIP64. Extraction supports stored and Deflate members. Password-protected and unsupported compression methods show an error in the job results. Entries with invalid Windows names, paths outside the archive folder, or links are omitted and counted in the pane. The archive is rechecked when a queued job starts.
+Browsing and extraction support read-only ZIP and ZIP64. Extraction supports stored, Deflate, Deflate64, BZip2, and PPMd members. Password-protected and unsupported compression methods show an error in the job results. Entries with invalid Windows names, paths outside the archive folder, or links are omitted and counted in the pane. The archive is rechecked when a queued job starts.
+
+## Unpack ZIP, 7z, and RAR archives
+
+Select one or more `.zip`, `.7z`, or `.rar` files and press **Alt+F9**, or choose **Unpack archives…** from the View menu. While you browse a ZIP, **Alt+F9** unpacks that whole ZIP. The dialog suggests the folder in the opposite pane. You can type another folder, including a new one or a path relative to the archive's folder, or choose **Browse…**.
+
+- **Files to unpack** takes wildcard patterns separated by spaces or semicolons, such as `*.jpg *.png`. Put quotes around a name that contains spaces. `*.*` means every file.
+- **Unpack path names if stored with files** keeps the archive's folders. Clear it to put every file directly in the destination.
+- **Overwrite existing files** replaces files that have the same name. When it is off, existing files are kept and counted in the job results.
+- **Unpack each archive to a separate subfolder** creates a folder named after each archive.
+
+Right-click an archive (hold for 2 seconds, or press **Shift+F10**) for **Extract files…**, which opens the same dialog, **Extract here**, and **Extract to** a folder named after the archive. The last two start right away and keep existing files. If WinRAR or 7-Zip is installed, its own menu appears below them with the same options as in File Explorer. Those commands run in that program, not in **Transfers**.
+
+Each archive is unpacked into a hidden folder first and moved into place once all of it has been read, so a damaged archive or a canceled job adds nothing. Existing folders are merged. Files keep their dates and the mark of an archive downloaded from the internet. Links and names that could lead outside the destination are left out and reported.
+
+For a split RAR, select any part with a name like `name.part2.rar`, and keep all parts in the same folder. Password-protected archives and split 7z or ZIP archives can’t be unpacked yet. Use the WinRAR or 7-Zip menu for those.
 
 ## Batch Rename
 
@@ -160,13 +176,19 @@ Reviewed copy supports regular files. Name collisions, file/folder conflicts, fo
 
 ## Transfers
 
-Open **Transfers** or press **Ctrl+J**. Copies, moves, reviewed copies, ZIP extractions, and clipboard and drop jobs run in order, one job at a time. The job keeps the source paths and destination captured when it was queued. Each source is checked when the job starts.
+Open **Transfers** or press **Ctrl+J**. Copies, moves, reviewed copies, archive extractions, and clipboard and drop jobs run in order, one job at a time. The job keeps the source paths and destination captured when it was queued. Each source is checked when the job starts.
 
 The panel stays open while you browse. Select a job to see its paths, Windows' progress estimate, and results for the selected top-level items. Windows shows its file conflict and progress dialogs when needed. **Pause queue** holds the next job, **Remove waiting** cancels a job before it starts, and **Cancel transfer** asks Windows to stop the active job at its next cancellation point. Completed items remain in place.
 
 **Retry verified** queues copy and move candidates from the selected job. At the front of the queue it checks the original regular file's identity and metadata and requires its destination name to be empty. Use **Open folders** to return both panes to the job's source and destination. For ZIP extraction, select the remaining members and press **F5** again.
 
 The queue and its transfer reports belong to the current app session. Confirmed, eligible moves also appear in Operation History. Closing the app with waiting jobs asks whether to discard them.
+
+## Third-party licenses
+
+RAR archives are read with the UnRAR library by Alexander Roshal. Its license requires this paragraph:
+
+> UnRAR source code may be used in any software to handle RAR archives without limitations free of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create RAR compression algorithm, which is proprietary. Distribution of modified UnRAR source code in separate form or as a part of other software is permitted, provided that full text of this paragraph, starting from "UnRAR source code" words, is included in license, or in documentation if license is not available, and in source code comments of resulting package.
 
 ## Implementation
 

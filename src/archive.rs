@@ -72,9 +72,9 @@ impl Index {
     }
 }
 
-type Archive = ZipArchive<BufReader<File>>;
+pub(crate) type Archive = ZipArchive<BufReader<File>>;
 
-fn current(check: &impl Fn() -> bool) -> io::Result<()> {
+pub(crate) fn current(check: &impl Fn() -> bool) -> io::Result<()> {
     if check() {
         Ok(())
     } else {
@@ -82,7 +82,10 @@ fn current(check: &impl Fn() -> bool) -> io::Result<()> {
     }
 }
 
-fn open(path: &Path, check: &impl Fn() -> bool) -> io::Result<(Archive, (Identity, Stamp))> {
+pub(crate) fn open(
+    path: &Path,
+    check: &impl Fn() -> bool,
+) -> io::Result<(Archive, (Identity, Stamp))> {
     current(check)?;
     let file = OpenOptions::new()
         .read(true)
@@ -105,7 +108,7 @@ pub fn valid_folder(path: &str) -> bool {
     path.is_empty() || valid_member_path(path)
 }
 
-fn valid_member_path(path: &str) -> bool {
+pub(crate) fn valid_member_path(path: &str) -> bool {
     if path.is_empty() || path.encode_utf16().count() > MAX_PATH_UNITS {
         return false;
     }
@@ -117,7 +120,9 @@ fn valid_member_path(path: &str) -> bool {
     })
 }
 
-fn member_path<'a>(entry: &'a ZipFileEntry<'_>) -> Option<(std::borrow::Cow<'a, str>, bool)> {
+pub(crate) fn member_path<'a>(
+    entry: &'a ZipFileEntry<'_>,
+) -> Option<(std::borrow::Cow<'a, str>, bool)> {
     let directory = entry.is_dir();
     let kind = entry.unix_mode().unwrap_or(0) & 0o170000;
     if entry.is_symlink()
@@ -141,7 +146,7 @@ fn member_path<'a>(entry: &'a ZipFileEntry<'_>) -> Option<(std::borrow::Cow<'a, 
     valid_member_path(&name).then_some((name, directory))
 }
 
-fn modified(entry: &ZipFileEntry<'_>) -> FILETIME {
+pub(crate) fn modified(entry: &ZipFileEntry<'_>) -> FILETIME {
     let Some(date) = entry.last_modified() else {
         return FILETIME::default();
     };
@@ -192,7 +197,7 @@ fn zip_time(ticks: u64) -> DateTime {
 }
 
 /// Dates are best effort, since some file systems cannot store them.
-fn set_modified(file: &File, time: FILETIME) {
+pub(crate) fn set_modified(file: &File, time: FILETIME) {
     if time != FILETIME::default() {
         unsafe {
             let _ = SetFileTime(HANDLE(file.as_raw_handle()), None, None, Some(&time));
@@ -200,7 +205,7 @@ fn set_modified(file: &File, time: FILETIME) {
     }
 }
 
-fn set_directory_modified(path: &Path, time: FILETIME) {
+pub(crate) fn set_directory_modified(path: &Path, time: FILETIME) {
     if let Ok(directory) = OpenOptions::new()
         .access_mode(FILE_WRITE_ATTRIBUTES.0)
         .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
@@ -211,14 +216,14 @@ fn set_directory_modified(path: &Path, time: FILETIME) {
     }
 }
 
-fn zone_path(path: &Path) -> PathBuf {
+pub(crate) fn zone_path(path: &Path) -> PathBuf {
     let mut stream = path.as_os_str().to_os_string();
     stream.push(":Zone.Identifier");
     stream.into()
 }
 
 /// FAT and exFAT volumes cannot hold the mark. Assume support when Windows can't say.
-fn named_streams(file: &File) -> bool {
+pub(crate) fn named_streams(file: &File) -> bool {
     let mut flags = 0;
     unsafe {
         GetVolumeInformationByHandleW(
@@ -235,7 +240,7 @@ fn named_streams(file: &File) -> bool {
 }
 
 /// The "downloaded from the internet" mark that makes Windows check a file before it runs.
-fn read_zone(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_zone(path: &Path) -> io::Result<Option<Vec<u8>>> {
     if !named_streams(&File::open(path)?) {
         return Ok(None);
     }
@@ -880,7 +885,7 @@ fn write_member(
     Ok(())
 }
 
-fn lock_directory(path: &Path) -> io::Result<File> {
+pub(crate) fn lock_directory(path: &Path) -> io::Result<File> {
     let directory = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0)
         .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
@@ -921,13 +926,13 @@ fn build_directories(
     Ok((path, locks))
 }
 
-struct Stage {
-    path: PathBuf,
+pub(crate) struct Stage {
+    pub path: PathBuf,
     lock: Option<File>,
 }
 
 impl Stage {
-    fn create(root: &Path) -> io::Result<Self> {
+    pub fn create(root: &Path) -> io::Result<Self> {
         for _ in 0..64 {
             let id = STAGING_ID.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!(".dual-pane-extract-{}-{id}", std::process::id()));

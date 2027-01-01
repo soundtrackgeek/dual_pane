@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.0-rc.23] - 2027-01-01
+
+### Added
+
+- Press **Alt+F9** to unpack the selected ZIP, 7z, and RAR archives. The **Unpack files** dialog lets you choose the destination, which files to unpack, whether to keep folders and overwrite existing files, and whether each archive gets its own folder. Split RAR archives are supported.
+- The right-click menu of ZIP, 7z, and RAR files now has **Extract files…**, **Extract here**, and **Extract to** a folder named after the archive. If WinRAR or 7-Zip is installed, its own menu appears there too.
+- ZIP files compressed with Deflate64, BZip2, or PPMd can now be extracted.
+
+### Changed
+
+- Filehelm no longer needs the Visual C++ Redistributable.
+
 ## [1.0.0-rc.22] - 2027-01-01
 
 ### Fixed

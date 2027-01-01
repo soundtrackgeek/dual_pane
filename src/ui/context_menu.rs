@@ -264,6 +264,7 @@ impl App {
                     w!("Pack to &ZIP…\tAlt+F5"),
                     disk_ready && self.can_queue_transfer(),
                 );
+                self.append_archive_items(menu);
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                 append_item(menu, CLIP_CUT, w!("Cu&t\tCtrl+X"), disk_ready);
                 append_item(menu, CLIP_COPY, w!("&Copy\tCtrl+C"), disk_ready);
@@ -308,9 +309,9 @@ impl App {
                 append_item(menu, OPEN_TERMINAL, w!("Open in &Terminal\tAlt+T"), ready);
                 append_item(menu, PROPERTIES, w!("Pr&operties\tAlt+Enter"), ready);
             }
-            let _ = TrackPopupMenu(
+            let chosen = TrackPopupMenu(
                 menu,
-                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
                 screen.x,
                 screen.y,
                 Some(0),
@@ -318,7 +319,52 @@ impl App {
                 None,
             );
             let _ = DestroyMenu(menu);
+            let shell_menu = self.shell_menu.take();
+            let chosen = chosen.0 as u32;
+            if chosen != 0 && !shell_menu.invoke(self.window, chosen) {
+                let _ = PostMessageW(
+                    Some(self.window),
+                    WM_COMMAND,
+                    WPARAM(chosen as usize),
+                    LPARAM(0),
+                );
+            }
         }
+    }
+
+    /// Offers to unpack when everything selected is an archive.
+    fn append_archive_items(&self, menu: HMENU) {
+        let (folder, archives) = self.selected_archives();
+        let pane = &self.panes[self.active.get()];
+        let all = {
+            let listing = pane.listing.borrow();
+            pane.selection()
+                .all(|row| listing.rows.get(row).is_some_and(unpack::is_archive_row))
+        };
+        if !all || archives.is_empty() {
+            return;
+        }
+        let ready = self.can_queue_transfer();
+        unsafe {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        }
+        append_item(menu, UNPACK, w!("Extract &files…\tAlt+F9"), ready);
+        append_item(menu, EXTRACT_HERE, w!("E&xtract here"), ready);
+        let label = if let [name] = archives.as_slice() {
+            let name = crate::unpack::folder_name(name);
+            format!(
+                "Extr&act to \"{}\\\"",
+                name.to_string_lossy().replace('&', "&&")
+            )
+        } else {
+            "Extr&act each to its own folder".to_owned()
+        };
+        let label = wide(label);
+        append_item(menu, EXTRACT_TO_FOLDER, PCWSTR(label.as_ptr()), ready);
+        // WinRAR and 7-Zip add the same options here as in File Explorer.
+        let paths = pane.selected_paths().1;
+        self.shell_menu
+            .replace(shell_menu::ShellMenu::attach(menu, &folder, &paths));
     }
 
     fn keyboard_menu_anchor(&self, list: HWND) -> POINT {

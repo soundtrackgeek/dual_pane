@@ -30,7 +30,7 @@ use crate::{
     compare::{self, Comparison, Identity, Plan, Stamp},
     directory::{Entry, grouped, wide},
     shell::{self, Transfer},
-    undo,
+    undo, unpack,
 };
 
 enum Policy {
@@ -38,6 +38,7 @@ enum Policy {
     Reviewed([Identity; 2]),
     Retry([Identity; 2]),
     Extract(archive::Source),
+    Unpack(unpack::Options),
     Pack(OsString),
     Incoming {
         clipboard: Option<u32>,
@@ -159,6 +160,36 @@ impl Request {
             paths,
             files,
             policy: Policy::Extract(source),
+        }
+    }
+
+    /// Unpacks whole archives from the first path into the second.
+    pub fn unpack(paths: [PathBuf; 2], archives: Vec<OsString>, options: unpack::Options) -> Self {
+        let files = archives
+            .into_iter()
+            .map(|name| Requested {
+                target: options.separate.then(|| unpack::folder_name(&name)),
+                name,
+                stamp: None,
+                path: None,
+                replacement: None,
+                identity: None,
+            })
+            .collect();
+        Self {
+            action: Transfer::Extract,
+            paths,
+            files,
+            policy: Policy::Unpack(options),
+        }
+    }
+
+    /// The destination name to show for an item.
+    pub fn target_label<'a>(&self, file: &'a Requested) -> &'a OsStr {
+        if matches!(self.policy, Policy::Unpack(_)) && file.target.is_none() {
+            OsStr::new("Destination folder")
+        } else {
+            file.target()
         }
     }
 
@@ -360,7 +391,9 @@ impl Report {
             && !self.aborted
             && !self.unconfirmed
             && self.items.iter().all(|item| {
-                item.state.completed() && (item.state != ItemState::Packed || item.detail.is_none())
+                item.state.completed()
+                    && (!matches!(item.state, ItemState::Packed | ItemState::Extracted)
+                        || item.detail.is_none())
             })
     }
 
@@ -701,6 +734,9 @@ pub fn run(
     if let Policy::Extract(source) = &request.policy {
         return run_extract(request, source, &cancel, send);
     }
+    if let Policy::Unpack(options) = &request.policy {
+        return run_unpack(request, options, &cancel, send);
+    }
     if let Policy::Pack(archive_name) = &request.policy {
         return run_pack(request, archive_name, &cancel, send);
     }
@@ -866,6 +902,105 @@ fn run_extract(
             grouped(failed as u64)
         )
     };
+    report
+}
+
+fn run_unpack(
+    request: &Request,
+    options: &unpack::Options,
+    cancel: &AtomicBool,
+    send: impl Fn(ProgressUpdate),
+) -> Report {
+    let current = || !cancel.load(Ordering::Relaxed);
+    let mut report = Report::stopped(request.files.len(), ItemState::NotStarted, String::new());
+    report.failed = false;
+    let total = request
+        .files
+        .iter()
+        .map(|file| u128::from(unpack::total(&request.source_path(file), options, &current)))
+        .sum::<u128>();
+    let mut bytes = 0_u128;
+    let mut complete = 0;
+    let mut unpacked = 0;
+    let started = Instant::now();
+    let mut last = started;
+    send(ProgressUpdate {
+        summary: streaming_progress(complete, bytes, total, Duration::ZERO),
+        items: Vec::new(),
+    });
+    for (index, file) in request.files.iter().enumerate() {
+        if !current() {
+            report.aborted = true;
+            break;
+        }
+        let result = unpack::unpack(
+            &request.source_path(file),
+            &request.paths[1],
+            file.target.as_deref(),
+            options,
+            &current,
+            &mut |count| {
+                bytes += u128::from(count);
+                if last.elapsed() >= Duration::from_millis(100) {
+                    send(ProgressUpdate {
+                        summary: streaming_progress(complete, bytes, total, started.elapsed()),
+                        items: Vec::new(),
+                    });
+                    last = Instant::now();
+                }
+            },
+        );
+        let (state, detail) = match result {
+            Ok(summary) => {
+                unpacked += summary.files;
+                let state = if summary.failed() {
+                    report.failed = true;
+                    ItemState::Failed
+                } else if summary.nothing_added() {
+                    ItemState::Skipped
+                } else {
+                    complete += 1;
+                    ItemState::Extracted
+                };
+                (state, summary.detail())
+            }
+            Err(error) if !current() || error.kind() == io::ErrorKind::Interrupted => {
+                report.aborted = true;
+                (
+                    ItemState::Canceled,
+                    Some("Stopped before adding anything from this archive.".into()),
+                )
+            }
+            Err(error) => {
+                report.failed = true;
+                (ItemState::Failed, Some(error.to_string()))
+            }
+        };
+        report.items[index] = ItemReport {
+            state,
+            detail,
+            retry_identity: None,
+        };
+        send(ProgressUpdate {
+            summary: streaming_progress(complete, bytes, total, started.elapsed()),
+            items: vec![(index, state)],
+        });
+        last = Instant::now();
+    }
+    report.completed = complete;
+    report.note = format!(
+        "{}{} {} unpacked from {} of {} {}",
+        if report.aborted { "Canceled · " } else { "" },
+        grouped(unpacked as u64),
+        if unpacked == 1 { "file" } else { "files" },
+        grouped(complete as u64),
+        grouped(request.files.len() as u64),
+        if request.files.len() == 1 {
+            "archive"
+        } else {
+            "archives"
+        }
+    );
     report
 }
 

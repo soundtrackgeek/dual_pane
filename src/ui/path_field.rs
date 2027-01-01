@@ -58,6 +58,21 @@ impl App {
     }
 }
 
+/// Resolves a typed folder, which may not exist yet. Returns `None` if nothing was typed.
+pub(super) fn typed_folder(text: &OsStr, base: &Path) -> Option<PathBuf> {
+    let typed = unquote(text);
+    if typed.is_empty() {
+        return None;
+    }
+    let expanded = expand_variables(&typed, |name| std::env::var_os(name));
+    let path = if expanded != typed && exists_locally(&base.join(&typed)) {
+        typed
+    } else {
+        expanded
+    };
+    std::path::absolute(base.join(drive_root(path))).ok()
+}
+
 /// Explorer's "Copy as path" puts quotes around the path.
 fn unquote(text: &OsStr) -> OsString {
     let units = text.encode_wide().collect::<Vec<_>>();
@@ -117,7 +132,7 @@ fn drive_root(mut path: OsString) -> OsString {
 }
 
 /// Looking at a file on an unavailable network drive could freeze the window.
-fn is_local(path: &Path) -> bool {
+pub(super) fn is_local(path: &Path) -> bool {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return false;
     };

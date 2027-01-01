@@ -28,6 +28,8 @@ mod ui;
 #[cfg(windows)]
 mod undo;
 #[cfg(windows)]
+mod unpack;
+#[cfg(windows)]
 mod update;
 #[cfg(windows)]
 mod watch;

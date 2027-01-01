@@ -726,7 +726,7 @@ impl App {
                     copy_text(item, &wide(job.request.source_path(file)))
                 }
                 0 => copy_text(item, &wide(&file.name)),
-                1 => copy_text(item, &wide(file.target())),
+                1 => copy_text(item, &wide(job.request.target_label(file))),
                 2 => copy_text(
                     item,
                     &wide(report.map_or_else(

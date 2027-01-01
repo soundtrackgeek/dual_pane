@@ -60,7 +60,7 @@ fn character_end(text: &[u16], start: usize) -> usize {
     start + 1 + usize::from(pair)
 }
 
-fn glob(pattern: &[u16], name: &[u16]) -> bool {
+pub(crate) fn glob(pattern: &[u16], name: &[u16]) -> bool {
     let (mut p, mut n) = (0, 0);
     let mut star = None;
     while n < name.len() {

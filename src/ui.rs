@@ -60,8 +60,10 @@ mod pairs;
 mod path_field;
 mod prompt;
 mod quick_view;
+mod shell_menu;
 mod transfers;
 mod undo_history;
+mod unpack;
 mod workspace;
 
 use navigation::{Anchors, Bookmark, Location, SavedPair, Tabs};
@@ -93,6 +95,9 @@ const CLIP_PASTE: u16 = 127;
 const OP_HISTORY: u16 = 128;
 const SHOW_HIDDEN: u16 = 129;
 const PACK_ZIP: u16 = 130;
+const UNPACK: u16 = 137;
+const EXTRACT_HERE: u16 = 138;
+const EXTRACT_TO_FOLDER: u16 = 139;
 const CALC_FOLDER_SIZES: u16 = 135;
 const CALC_SELECTED_FOLDER_SIZES: u16 = 136;
 const BOOKMARKS: u16 = 230;
@@ -315,6 +320,7 @@ struct App {
     split: Cell<f32>,
     dragging: Cell<bool>,
     right_drag: Cell<Option<context_menu::RightDrag>>,
+    shell_menu: RefCell<shell_menu::ShellMenu>,
     changing_rows: Cell<bool>,
     icons: Option<Icons>,
     operation_active: Cell<bool>,
@@ -765,6 +771,7 @@ impl App {
             menu_label(menu, FIND_FILES, w!("&Find files…\tAlt+F7"))?;
             menu_label(menu, QUICK_VIEW, w!("&Quick View…\tF3"))?;
             menu_label(menu, PACK_ZIP, w!("Pack to &ZIP…\tAlt+F5"))?;
+            menu_label(menu, UNPACK, w!("&Unpack archives…\tAlt+F9"))?;
             menu_label(menu, BATCH_RENAME, w!("&Batch Rename…\tCtrl+M"))?;
             menu_label(menu, COMPARE, w!("Compare &folders…\tCtrl+Shift+C"))?;
             menu_label(menu, BOOKMARKS, w!("&Bookmarks…\tCtrl+B"))?;
@@ -851,6 +858,7 @@ impl App {
             split: Cell::new(workspace.split),
             dragging: Cell::new(false),
             right_drag: Cell::new(None),
+            shell_menu: RefCell::default(),
             changing_rows: Cell::new(false),
             icons,
             operation_active: Cell::new(false),
@@ -2019,6 +2027,9 @@ impl App {
             FIND_FILES => self.show_find_files(),
             QUICK_VIEW => self.show_quick_view(),
             PACK_ZIP => self.pack_selection(),
+            UNPACK => self.unpack_selection(),
+            EXTRACT_HERE => self.extract_here(false),
+            EXTRACT_TO_FOLDER => self.extract_here(true),
             BATCH_RENAME => self.show_batch_rename(),
             CLIP_CUT => self.publish_files(true),
             CLIP_COPY => self.publish_files(false),
@@ -2089,6 +2100,10 @@ impl App {
             enable(
                 PACK_ZIP,
                 disk_ready && selected > 0 && self.can_queue_transfer(),
+            );
+            enable(
+                UNPACK,
+                self.can_queue_transfer() && !self.selected_archives().1.is_empty(),
             );
             enable(CALC_FOLDER_SIZES, disk_ready);
             enable(SELECT_PATTERN, ready);
@@ -2466,6 +2481,7 @@ impl App {
             VK_RIGHT if !shift => self.history(self.active.get(), true),
             VK_F5 if !shift => self.pack_selection(),
             VK_F7 if !shift => self.show_find_files(),
+            VK_F9 if !shift => self.unpack_selection(),
             VK_T if !shift => self.open_in_terminal(),
             VK_C if shift => self.copy_selected_paths(),
             VK_RETURN if !shift => {
@@ -2729,6 +2745,8 @@ unsafe extern "system" fn window_proc(
                         if app.draw_file_menu(item) {
                             return LRESULT(1);
                         }
+                        app.shell_menu.borrow().message(msg, wparam, lparam);
+                        return LRESULT(1);
                     } else {
                         app.draw_button(item, app.font.get(), false);
                         return LRESULT(1);
@@ -2736,9 +2754,15 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_MEASUREITEM => {
                     let item = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
-                    if item.CtlType == ODT_MENU && app.measure_file_menu(item) {
+                    if item.CtlType == ODT_MENU {
+                        if !app.measure_file_menu(item) {
+                            app.shell_menu.borrow().message(msg, wparam, lparam);
+                        }
                         return LRESULT(1);
                     }
+                }
+                WM_INITMENUPOPUP => {
+                    app.shell_menu.borrow().message(msg, wparam, lparam);
                 }
                 WM_MENUCHAR => {
                     if let Some(result) = app.file_menu_key(wparam.0 as u16, HMENU(lparam.0 as _)) {
