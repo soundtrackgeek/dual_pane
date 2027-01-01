@@ -159,6 +159,7 @@ impl App {
                     paths,
                     if cut { Transfer::Move } else { Transfer::Copy },
                     sequence,
+                    true,
                 );
             }
             Err(error) => {
@@ -188,13 +189,15 @@ impl App {
         paths: Vec<PathBuf>,
         action: Transfer,
         sequence: Option<u32>,
+        duplicate: bool,
     ) -> bool {
         if !self.can_queue_transfer() {
             *self.operation_status.borrow_mut() = "Transfer queue full".into();
             self.status_changed();
             return false;
         }
-        let Some(request) = Request::incoming(action, destination, paths, sequence) else {
+        let Some(request) = Request::incoming(action, destination, paths, sequence, duplicate)
+        else {
             return false;
         };
         self.enqueue_transfer(request);
@@ -387,7 +390,7 @@ impl IDropTarget_Impl for PaneTarget_Impl {
             } else {
                 Transfer::Copy
             };
-            if app.queue_incoming(destination, files, action, None) {
+            if app.queue_incoming(destination, files, action, None, false) {
                 // A queued move is owned by our worker. The source must never
                 // delete originals based on the immediate OLE return value.
                 if selected == DROPEFFECT_MOVE {

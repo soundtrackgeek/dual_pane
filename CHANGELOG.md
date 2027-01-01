@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.0-rc.21] - 2027-01-01
+
+### Added
+
+- Pasting copied files or folders into the folder they came from now makes a duplicate named like `notes - Copy.txt` instead of showing an error.
+- The path field now accepts quoted paths and variables such as `%APPDATA%`. Entering the path of a file on a local drive opens its folder with the file selected, or browses it if it is a ZIP.
+
+### Changed
+
+- Entering only a drive letter such as `C:` in the path field now always opens the root of that drive.
+
+### Security
+
+- Files extracted from a ZIP that was downloaded from the internet now keep that mark, so Windows can still warn you before running them.
+
 ## [1.0.0-rc.20] - 2027-01-01
 
 ### Fixed

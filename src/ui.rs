@@ -57,6 +57,7 @@ mod find_files;
 mod navigation;
 mod paint;
 mod pairs;
+mod path_field;
 mod prompt;
 mod quick_view;
 mod transfers;
@@ -2124,7 +2125,7 @@ impl App {
             VK_RETURN if in_edit => {
                 let path = window_text(pane.path);
                 if !path.is_empty() {
-                    self.navigate_path_field(active, Path::new(&path));
+                    self.open_typed_path(active, &path);
                     self.focus_list(active);
                 }
             }

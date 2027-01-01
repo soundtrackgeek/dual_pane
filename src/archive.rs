@@ -20,8 +20,10 @@ use windows::{
         Storage::FileSystem::{
             FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FILE_WRITE_ATTRIBUTES, MOVE_FILE_FLAGS, MoveFileExW, SetFileAttributesW, SetFileTime,
+            FILE_WRITE_ATTRIBUTES, GetVolumeInformationByHandleW, MOVE_FILE_FLAGS, MoveFileExW,
+            SetFileAttributesW, SetFileTime,
         },
+        System::SystemServices::FILE_NAMED_STREAMS,
         System::Time::{
             FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
             TzSpecificLocalTimeToSystemTimeEx,
@@ -41,6 +43,8 @@ use crate::{
 
 const MAX_DEPTH: usize = 128;
 const MAX_PATH_UNITS: usize = 4096;
+/// Larger than any mark Windows or a browser writes.
+const MAX_ZONE_BYTES: u64 = 64 * 1024;
 static STAGING_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
@@ -205,6 +209,47 @@ fn set_directory_modified(path: &Path, time: FILETIME) {
     {
         set_modified(&directory, time);
     }
+}
+
+fn zone_path(path: &Path) -> PathBuf {
+    let mut stream = path.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    stream.into()
+}
+
+/// FAT and exFAT volumes cannot hold the mark. Assume support when Windows can't say.
+fn named_streams(file: &File) -> bool {
+    let mut flags = 0;
+    unsafe {
+        GetVolumeInformationByHandleW(
+            HANDLE(file.as_raw_handle()),
+            None,
+            None,
+            None,
+            Some(&mut flags),
+            None,
+        )
+    }
+    .is_err()
+        || flags & FILE_NAMED_STREAMS != 0
+}
+
+/// The "downloaded from the internet" mark that makes Windows check a file before it runs.
+fn read_zone(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    if !named_streams(&File::open(path)?) {
+        return Ok(None);
+    }
+    let file = match File::open(zone_path(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut zone = Vec::new();
+    file.take(MAX_ZONE_BYTES + 1).read_to_end(&mut zone)?;
+    if zone.len() as u64 > MAX_ZONE_BYTES {
+        zone = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
+    }
+    Ok(Some(zone))
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -595,6 +640,7 @@ pub struct Extractor {
     destination: PathBuf,
     groups: Vec<Vec<Member>>,
     buffer: Vec<u8>,
+    zone: Option<Vec<u8>>,
     pub total: u128,
 }
 
@@ -618,6 +664,12 @@ impl Extractor {
         {
             return Err(io::Error::other("The destination folder changed."));
         }
+
+        let zone = if named_streams(&root) {
+            read_zone(path)?
+        } else {
+            None
+        };
 
         let mut groups = (0..names.len()).map(|_| Vec::new()).collect::<Vec<_>>();
         let mut selected = HashMap::new();
@@ -664,6 +716,7 @@ impl Extractor {
             destination,
             groups,
             buffer: vec![0; 256 * 1024],
+            zone,
             total,
         })
     }
@@ -726,6 +779,7 @@ impl Extractor {
                         &mut self.archive,
                         member,
                         &path.join(filename),
+                        self.zone.as_deref(),
                         &mut self.buffer,
                         &check,
                         &mut progress,
@@ -747,6 +801,7 @@ impl Extractor {
                 &mut self.archive,
                 &members[0],
                 &output,
+                self.zone.as_deref(),
                 &mut self.buffer,
                 &check,
                 &mut progress,
@@ -782,6 +837,7 @@ fn write_member(
     archive: &mut Archive,
     member: &Member,
     target: &Path,
+    zone: Option<&[u8]>,
     buffer: &mut [u8],
     check: &impl Fn() -> bool,
     progress: &mut impl FnMut(usize),
@@ -812,6 +868,14 @@ fn write_member(
         ));
     }
     output.flush()?;
+    if let Some(zone) = zone {
+        fs::write(zone_path(target), zone).map_err(|error| {
+            io::Error::other(format!(
+                "Could not mark the file as downloaded from the internet. {error}"
+            ))
+        })?;
+    }
+    // Writing the mark also updates the date, so restore it last.
     set_modified(&output, member.modified);
     Ok(())
 }
@@ -1001,6 +1065,54 @@ mod tests {
         assert_eq!(date("folder/b.txt")?, summer);
         assert_eq!(date("folder/empty")?, empty_date);
         assert_eq!(zip_time(0), DateTime::default());
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_passes_on_the_downloaded_mark() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("download.zip");
+        let mut zip = ZipWriter::new(File::create(&source)?);
+        let date = DateTime::from_date_and_time(2020, 5, 17, 12, 30, 0).unwrap();
+        for name in ["setup.exe", "tools/inner/run.bat"] {
+            zip.start_file(name, SimpleFileOptions::default().last_modified_time(date))
+                .map_err(io::Error::other)?;
+            zip.write_all(b"payload")?;
+        }
+        drop(zip.finish().map_err(io::Error::other)?);
+
+        let names = [OsStr::new("setup.exe"), OsStr::new("tools")];
+        let extract = |folder: &str| -> io::Result<[PathBuf; 2]> {
+            let destination = root.path().join(folder);
+            fs::create_dir(&destination)?;
+            let index = index(&source, || true)?;
+            let mut extract = Extractor::prepare(
+                &source,
+                &index.source(Arc::from("")),
+                &destination,
+                names.into_iter(),
+                || true,
+            )?;
+            for (index, name) in names.iter().enumerate() {
+                extract.item(index, name, || true, |_| {})?;
+            }
+            Ok(["setup.exe", "tools/inner/run.bat"].map(|name| destination.join(name)))
+        };
+
+        let plain = extract("plain")?;
+        for file in &plain {
+            assert!(read_zone(file)?.is_none());
+        }
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/download.zip\r\n";
+        fs::write(zone_path(&source), mark)?;
+        for (file, plain) in extract("marked")?.iter().zip(&plain) {
+            assert_eq!(read_zone(file)?.as_deref(), Some(&mark[..]));
+            assert_eq!(fs::read(file)?, b"payload");
+            assert_eq!(
+                fs::metadata(file)?.last_write_time(),
+                fs::metadata(plain)?.last_write_time()
+            );
+        }
         Ok(())
     }
 

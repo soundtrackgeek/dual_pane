@@ -39,6 +39,8 @@ To build the installer, portable archive, and SHA-256 checksums locally, run `./
 
 ## Browse and organize files
 
+The path field accepts quoted paths, such as those from **Copy as path** in File Explorer, and variables such as `%APPDATA%`. Enter a folder to open it, a `.zip` file to browse it, or another file to open its folder with the file selected. On network locations, enter a folder rather than a file.
+
 Click a drive button above a pane’s path field to open that drive’s root in its active tab. The current drive is highlighted. Choose **Drives…** when the buttons overflow, or press **Ctrl+D** to open the active pane’s full drive menu. The list includes local, removable, and mapped drives with Windows drive letters. Filehelm refreshes it when the window regains focus, when Windows reports a device change, and when you press **Ctrl+R**.
 
 | Shortcut | Action |
@@ -104,7 +106,7 @@ The most recent 24 operations and up to 20,000 file changes are kept within a 16
 
 ## Windows clipboard and drag-and-drop
 
-Select files or folders in a disk pane and press **Ctrl+C** or **Ctrl+X**. Paste with **Ctrl+V** in another pane, tab, or File Explorer. You can also copy or cut in File Explorer and paste into an open disk pane. Cut items are dimmed while Filehelm owns the cut clipboard. The path and filter fields use ordinary text clipboard shortcuts.
+Select files or folders in a disk pane and press **Ctrl+C** or **Ctrl+X**. Paste with **Ctrl+V** in another pane, tab, or File Explorer. You can also copy or cut in File Explorer and paste into an open disk pane. Pasting copied items into the folder they came from makes a duplicate, such as `notes - Copy.txt`. Cut items are dimmed while Filehelm owns the cut clipboard. The path and filter fields use ordinary text clipboard shortcuts.
 
 Drag files or folders from File Explorer into a file list or between Filehelm lists. The highlighted pane shows the destination and the proposed action. A drop copies by default when copying is available. Hold **Shift** to move or **Ctrl** to copy. The destination is the highlighted pane's open folder.
 
@@ -114,7 +116,7 @@ Paste and drop capture the destination and queue the work in **Transfers**. Wind
 
 Focus a `.zip` file and press **Enter** or double-click it to browse the archive in that pane. Open its subfolders, sort the list, or use **Ctrl+F** to filter the current ZIP folder. **Backspace** goes up one level and leaves the ZIP at its root. **Alt+Left** and **Alt+Right** work with ZIP locations, and saved tabs can reopen a ZIP folder. Use **Ctrl+R** to reread an archive that changed.
 
-Select members and press **F5** to confirm extraction to the disk folder in the opposite pane. A selected folder includes its descendants. Follow the job in **Transfers**. Existing names are skipped, including destination folders. A member is published only after it has been written and checked. Extracted files keep the modified dates stored in the ZIP. If you cancel, completed items remain in place and the current partial item is discarded. You can also press **F3** on any file inside a ZIP to preview text or images in Quick View without extracting.
+Select members and press **F5** to confirm extraction to the disk folder in the opposite pane. A selected folder includes its descendants. Follow the job in **Transfers**. Existing names are skipped, including destination folders. A member is published only after it has been written and checked. Extracted files keep the modified dates stored in the ZIP. If Windows marked the ZIP as downloaded from the internet, every extracted file gets the same mark, so Windows can still warn you before running it. FAT and exFAT drives can’t store the mark. If you cancel, completed items remain in place and the current partial item is discarded. You can also press **F3** on any file inside a ZIP to preview text or images in Quick View without extracting.
 
 Select disk files or folders and press **Alt+F5** (or choose **Pack to ZIP…** from the View or context menu) to create a new Deflate-compressed `.zip` archive in the opposite pane (or the active pane if the opposite pane is unavailable). Packing and extraction open the **Transfers** panel automatically with a live progress bar, bytes processed, estimated time remaining, cancellation, ZIP64 support for files over 4 GiB, and hidden atomic staging, and close the panel automatically once the transfer finishes cleanly. Packed files keep their modified dates. Junctions and symlinks are not packed; the job results list any that were skipped, and the panel stays open so you can review them.
 

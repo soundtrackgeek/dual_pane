@@ -39,7 +39,11 @@ enum Policy {
     Retry([Identity; 2]),
     Extract(archive::Source),
     Pack(OsString),
-    Incoming { clipboard: Option<u32>, mixed: bool },
+    Incoming {
+        clipboard: Option<u32>,
+        mixed: bool,
+        duplicate: bool,
+    },
 }
 
 pub struct Request {
@@ -77,11 +81,13 @@ impl Requested {
 }
 
 impl Request {
+    /// `duplicate` copies items that are already in the destination under a new name.
     pub fn incoming(
         action: Transfer,
         destination: PathBuf,
         paths: Vec<PathBuf>,
         clipboard: Option<u32>,
+        duplicate: bool,
     ) -> Option<Self> {
         let source = paths.first()?.parent()?.to_owned();
         let mixed = paths
@@ -104,7 +110,11 @@ impl Request {
             action,
             paths: [source, destination],
             files,
-            policy: Policy::Incoming { clipboard, mixed },
+            policy: Policy::Incoming {
+                clipboard,
+                mixed,
+                duplicate: duplicate && matches!(action, Transfer::Copy),
+            },
         })
     }
 
@@ -1128,6 +1138,42 @@ fn perform(
     Ok(())
 }
 
+/// Explorer's naming for a copy made beside the original.
+fn copy_name(name: &OsStr, directory: bool, number: usize) -> OsString {
+    let path = std::path::Path::new(name);
+    let extension = path.extension().filter(|_| !directory);
+    let mut copy = match extension {
+        Some(_) => path.file_stem().unwrap_or(name),
+        None => name,
+    }
+    .to_os_string();
+    copy.push(" - Copy");
+    if number > 1 {
+        copy.push(format!(" ({number})"));
+    }
+    if let Some(extension) = extension {
+        copy.push(".");
+        copy.push(extension);
+    }
+    copy
+}
+
+fn free_copy_name(folder: &std::path::Path, name: &OsStr, directory: bool) -> Result<OsString> {
+    for number in 1..10_000 {
+        let copy = copy_name(name, directory, number);
+        if compare::path_stamp(&folder.join(&copy))
+            .map_err(io_error)?
+            .is_none()
+        {
+            return Ok(copy);
+        }
+    }
+    Err(Error::new(
+        E_FAIL,
+        "This folder already has too many copies of the item.",
+    ))
+}
+
 fn register(
     request: &Request,
     index: usize,
@@ -1138,7 +1184,6 @@ fn register(
     destination_folder: Identity,
 ) -> Result<()> {
     let source = request.source_path(file);
-    let target = request.paths[1].join(file.target());
     let stamp = compare::path_stamp(&source).map_err(io_error)?;
     if stamp.is_none() || file.stamp.is_some_and(|expected| Some(expected) != stamp) {
         return Err(Error::new(
@@ -1149,15 +1194,24 @@ fn register(
             ),
         ));
     }
-    if request.incoming_transfer()
+    let mut new_name = file.target.clone();
+    if let Policy::Incoming { duplicate, .. } = request.policy
         && compare::directory_identity(source.parent().unwrap()).map_err(io_error)?
             == destination_folder
     {
-        return Err(Error::new(
-            E_FAIL,
-            "This item is already in the destination folder.",
-        ));
+        if !duplicate {
+            return Err(Error::new(
+                E_FAIL,
+                "This item is already in the destination folder.",
+            ));
+        }
+        new_name = Some(free_copy_name(
+            &request.paths[1],
+            &file.name,
+            source.is_dir(),
+        )?);
     }
+    let target = request.paths[1].join(new_name.as_ref().unwrap_or(&file.name));
     let destination = compare::path_stamp(&target).map_err(io_error)?;
     if matches!(request.policy, Policy::Reviewed(_) | Policy::Retry(_))
         && destination != file.replacement
@@ -1210,7 +1264,7 @@ fn register(
             state.undo_candidates.insert(index, candidate);
         }
     }
-    let name = file.target.as_ref().map(wide);
+    let name = new_name.as_ref().map(wide);
     let name = name
         .as_ref()
         .map_or(PCWSTR::null(), |name| PCWSTR(name.as_ptr()));
@@ -1228,6 +1282,46 @@ fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasting_into_the_same_folder_makes_named_copies() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().to_path_buf();
+        let [file, project] = ["notes.txt", "my.project"].map(|name| folder.join(name));
+        std::fs::write(&file, b"original").unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("inner.txt"), b"inner").unwrap();
+        let paste = |action, duplicate| {
+            let paths = vec![file.clone(), project.clone()];
+            let request =
+                Request::incoming(action, folder.clone(), paths, None, duplicate).unwrap();
+            run(&request, 0, Arc::default(), |_| {})
+        };
+        let count = || std::fs::read_dir(&folder).unwrap().count();
+
+        for (round, copies) in [
+            ["notes - Copy.txt", "my.project - Copy"],
+            ["notes - Copy (2).txt", "my.project - Copy (2)"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let report = paste(Transfer::Copy, true);
+            assert_eq!(report.completed(), 2, "{}", report.note);
+            assert_eq!(std::fs::read(folder.join(copies[0])).unwrap(), b"original");
+            assert_eq!(
+                std::fs::read(folder.join(copies[1]).join("inner.txt")).unwrap(),
+                b"inner"
+            );
+            assert_eq!(count(), 4 + 2 * round);
+        }
+        // Drops and moves never duplicate.
+        for (action, duplicate) in [(Transfer::Copy, false), (Transfer::Move, true)] {
+            assert_eq!(paste(action, duplicate).completed(), 0);
+        }
+        assert_eq!(count(), 6);
+        assert_eq!(copy_name(OsStr::new(".env"), false, 1), ".env - Copy");
+    }
 
     #[test]
     fn packing_reports_links_instead_of_claiming_they_were_packed() {

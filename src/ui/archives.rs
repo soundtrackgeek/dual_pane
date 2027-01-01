@@ -7,7 +7,7 @@ impl App {
         self.go_archive_location(index, Location::archive(path, folder));
     }
 
-    fn go_archive_location(&self, index: usize, location: Location) {
+    pub fn go_archive_location(&self, index: usize, location: Location) {
         self.capture_tab(index);
         self.panes[index]
             .navigation
