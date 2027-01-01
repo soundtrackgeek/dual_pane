@@ -2786,6 +2786,11 @@ unsafe extern "system" fn window_proc(
                     }
                     let _ = app.save_workspace();
                 }
+                // Shutdown and sign-out end the process without sending WM_CLOSE.
+                WM_ENDSESSION if wparam.0 != 0 => {
+                    let _ = app.save_workspace();
+                    return LRESULT(0);
+                }
                 WM_NCDESTROY => {
                     SetWindowLongPtrW(window, GWLP_USERDATA, 0);
                 }

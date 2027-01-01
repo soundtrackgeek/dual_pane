@@ -173,6 +173,10 @@ impl App {
             send(control, CB_SETCURSEL, index, 0);
             self.review_history(panel, index);
         } else {
+            if self.undo_store.replaced_damaged() {
+                history.model.borrow_mut().note =
+                    "The saved history was damaged. It was set aside and a new one started.".into();
+            }
             self.render_history(panel);
         }
     }

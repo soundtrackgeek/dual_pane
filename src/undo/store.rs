@@ -4,7 +4,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -18,6 +18,7 @@ use windows::{
 use super::*;
 
 const MAGIC: &[u8; 4] = b"DPU1";
+const DAMAGED: &str = "undo-v1.damaged.bin";
 const MAX_GROUPS: usize = 24;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 static SERIAL: AtomicU32 = AtomicU32::new(0);
@@ -62,6 +63,7 @@ pub struct Applied {
 pub struct Store {
     root: Option<PathBuf>,
     session: Mutex<Vec<Arc<Group>>>,
+    replaced: AtomicBool,
 }
 
 impl Store {
@@ -74,7 +76,13 @@ impl Store {
         Self {
             root,
             session: Mutex::default(),
+            replaced: AtomicBool::new(false),
         }
+    }
+
+    /// Whether a damaged history was set aside since Filehelm opened.
+    pub fn replaced_damaged(&self) -> bool {
+        self.replaced.load(Ordering::Relaxed)
     }
 
     pub fn list(&self) -> io::Result<Vec<Arc<Group>>> {
@@ -198,7 +206,22 @@ impl Store {
         fs::create_dir_all(root)?;
         let _lock = lock(root)?;
         let path = root.join("undo-v1.bin");
-        let mut groups = load(&path)?;
+        let mut groups = match load(&path) {
+            Ok(groups) => groups,
+            // Only unreadable contents count as damage. A file that cannot be opened
+            // right now may be fine later. Keep the damaged copy for inspection.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                fs::rename(&path, root.join(DAMAGED))?;
+                self.replaced.store(true, Ordering::Relaxed);
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
         let result = edit(&mut groups);
         let error = write.then(|| save(root, &path, &groups).err()).flatten();
         Ok((result, error))
@@ -448,6 +471,7 @@ mod tests {
         let history = || Store {
             root: Some(folder.join("history")),
             session: Mutex::default(),
+            replaced: AtomicBool::new(false),
         };
         let original = folder.join("original.txt");
         let middle = folder.join("middle.txt");
@@ -459,8 +483,28 @@ mod tests {
             let receipt = candidate.confirm(target).expect("confirmed rename");
             history().record(Kind::Rename, vec![receipt])?;
         }
+
+        // A truncated or overwritten history is set aside and a new one begins.
+        let saved = folder.join("history").join("undo-v1.bin");
+        let intact = fs::read(&saved)?;
+        for damaged in [&intact[..intact.len() - 1], b"not a history"] {
+            fs::write(&saved, damaged)?;
+            let store = history();
+            assert!(store.list()?.is_empty());
+            assert!(store.replaced_damaged());
+            assert!(!saved.exists());
+            assert_eq!(fs::read(saved.with_file_name(DAMAGED))?, damaged);
+        }
+        // A history that is merely in use is left alone.
+        fs::write(&saved, &intact)?;
+        let busy = OpenOptions::new().read(true).share_mode(0).open(&saved)?;
+        assert!(history().list().is_err());
+        drop(busy);
+        assert_eq!(fs::read(&saved)?, intact);
+
         let store = history();
         let groups = store.list()?;
+        assert!(!store.replaced_damaged());
         assert_eq!(groups.len(), 2);
         let checks = review(&groups[0]);
         assert!(checks == [Check::Ready]);

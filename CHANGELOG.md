@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.0-rc.20] - 2027-01-01
+
+### Fixed
+
+- **Find Files** now searches a chosen folder that is itself a junction or symlink instead of finding nothing. Links inside it are still skipped.
+- **Containing text** now matches big-endian UTF-16 files that start with a byte order mark.
+- **Pack to ZIP** now suggests the full name of a folder that contains a dot, such as `my.project.zip` for `my.project`.
+- Open tabs and other workspace settings are now saved when Windows shuts down, restarts, or signs you out.
+- A damaged undo history no longer blocks later operations from being recorded. Filehelm sets the damaged file aside and starts a new history.
+
 ## [1.0.0-rc.19] - 2027-01-01
 
 ### Added

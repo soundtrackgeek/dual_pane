@@ -10,7 +10,7 @@ Both packages use the same per-user workspace and Undo history, including existi
 
 ## Settings, updates, and version
 
-Open the **File** menu with **Alt+F**. Choose **Settings** to switch between the System, Light, and Dark themes. The File menu and its bar follow the selected theme. In System mode, they follow the Windows app theme. Filehelm applies the theme when you confirm and saves it with your workspace on exit. Choose **About** to see the version you’re running.
+Open the **File** menu with **Alt+F**. Choose **Settings** to switch between the System, Light, and Dark themes. The File menu and its bar follow the selected theme. In System mode, they follow the Windows app theme. Filehelm applies the theme when you confirm and saves it with your workspace on exit, including when you sign out or shut down Windows. Choose **About** to see the version you’re running.
 
 Filehelm checks GitHub Releases for a new version when it opens and every 30 minutes while it runs. When one is available, **Update to** and the version number appears in the menu bar. Click it, or press **Alt+U**, and Filehelm downloads and verifies the update, saves your workspace, installs it, and reopens. Automatic checks never interrupt you, and a failed one is retried at the next check.
 
@@ -100,7 +100,7 @@ Press **Ctrl+Z** from a file list, or choose **View → Operation History…**. 
 
 History records confirmed regular-file renames, batch renames, and same-volume moves into empty destinations. A canceled operation contributes the files that completed. Undo checks the file identifier, metadata, and folder identities, and uses a no-overwrite rename. If a file changed or the original name is occupied, that row is blocked. Use **Refresh** to review again after clearing a conflict.
 
-The most recent 24 operations and up to 20,000 file changes are kept within a 16 MiB history budget under `%LOCALAPPDATA%\DualPane\History`. A `--no-workspace` session keeps its undo history in memory until it closes.
+The most recent 24 operations and up to 20,000 file changes are kept within a 16 MiB history budget under `%LOCALAPPDATA%\DualPane\History`. If the saved history is damaged, Filehelm sets it aside as `undo-v1.damaged.bin` in that folder and starts a new one. A `--no-workspace` session keeps its undo history in memory until it closes.
 
 ## Windows clipboard and drag-and-drop
 
@@ -138,11 +138,11 @@ Preview reads run on demand in the background. If a network read stalls, you can
 
 ## Find files
 
-Press **Alt+F7** or choose **View → Find files…**. Enter part of a file or folder name or a wildcard such as `*.flac` (with `*` matching zero or more characters and `?` matching one, ignoring case), optionally enter **Containing** text (with a **Match case** option) to search inside UTF-8 and UTF-16 text files, and/or choose **Size**, **Modified**, and **Levels** filters. You can leave the name blank when searching by content, size, or modified date. Content search streams up to 16 MiB per file in bounded chunks and automatically skips binary files. Matching folders appear alongside files whenever content and size filters are not active.
+Press **Alt+F7** or choose **View → Find files…**. Enter part of a file or folder name or a wildcard such as `*.flac` (with `*` matching zero or more characters and `?` matching one, ignoring case), optionally enter **Containing** text (with a **Match case** option) to search inside UTF-8 and BOM-marked UTF-16 text files, and/or choose **Size**, **Modified**, and **Levels** filters. You can leave the name blank when searching by content, size, or modified date. Content search streams up to 16 MiB per file in bounded chunks and automatically skips binary files. Matching folders appear alongside files whenever content and size filters are not active.
 
 By default, **In** searches any selected folder(s) in the active pane (falling back to the active folder when no folder is selected); you can also explicitly choose **Active folder** or **Both folders**. Use **Levels** to control subfolder depth: **All levels** searches recursively, **Level 1** searches only the immediate contents of the target folder, **Level 2** searches the folder plus one subfolder level down, and so on up to **Level 5**. The app uses the folders open/selected when you press **Find**.
 
-Results appear as files are found, and you can keep browsing during the search. **Stop** keeps the matches already displayed. If Windows is waiting for a network response, the worker can take longer to exit. The search skips directory junctions, symlinks, and other directory reparse points and reports skipped and unreadable folders when it finishes. Results are capped at 100,000 rows and a 32 MiB storage budget. Narrow the query when the result limit is reached.
+Results appear as files are found, and you can keep browsing during the search. **Stop** keeps the matches already displayed. If Windows is waiting for a network response, the worker can take longer to exit. You can search a folder that is itself a junction or symlink. The search skips links found inside it, including other directory reparse points, and reports skipped and unreadable folders when it finishes. Results are capped at 100,000 rows and a 32 MiB storage budget. Narrow the query when the result limit is reached.
 
 Select a match and press **F3** (or click **Quick View (F3)**) to preview it immediately without leaving Find Files, press **Shift+Alt+C** (or click **Copy path**) to copy its full path, click **Open opposite** to open its folder in the opposite pane, or press **Enter** / double-click / click **Open folder in new tab** to open a new tab on the source side with the file selected. The Find Files window hides after opening a folder tab. Press **Alt+F7** again to return to the results. **Close** ends any active search and clears its results.
 

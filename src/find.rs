@@ -129,7 +129,7 @@ impl ContentQuery {
         let mut buf = vec![0_u8; CONTENT_CHUNK];
         let mut total = 0_u64;
         let mut first = true;
-        let mut utf16le = false;
+        let mut utf16: Option<fn([u8; 2]) -> u16> = None;
         let mut tail = Vec::new();
         let overlap = self.needle_bytes.len().saturating_sub(1);
 
@@ -148,18 +148,20 @@ impl ContentQuery {
             if first {
                 first = false;
                 if chunk.starts_with(&[0xFF, 0xFE]) {
-                    utf16le = true;
+                    utf16 = Some(u16::from_le_bytes);
+                } else if chunk.starts_with(&[0xFE, 0xFF]) {
+                    utf16 = Some(u16::from_be_bytes);
                 } else if chunk[..chunk.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
                     return false;
                 }
             }
-            if utf16le {
+            if let Some(decode) = utf16 {
                 tail.extend_from_slice(chunk);
                 let start = if total == read as u64 { 2 } else { 0 };
                 let usable = tail.len() - (tail.len() - start) % 2;
                 let units: Vec<u16> = tail[start..usable]
                     .chunks_exact(2)
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .map(|pair| decode([pair[0], pair[1]]))
                     .collect();
                 let text = String::from_utf16_lossy(&units);
                 if self.matches_str(&text) {
@@ -312,11 +314,7 @@ pub fn scan(
             publish(Update::Finished(report));
             return;
         }
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            report.links = 1;
-            publish(Update::Finished(report));
-            return;
-        }
+        // The chosen folder may itself be a link. Only links found inside it are skipped.
     }
     if !current() {
         return;
@@ -489,10 +487,21 @@ mod tests {
         }
         std::fs::write(&utf16_file, &utf16).unwrap();
 
+        // Big-endian, with the match split across two reads.
+        let big_endian_file = dir.path().join("wide-be.txt");
+        let text = "x".repeat(CONTENT_CHUNK / 2 - 4) + "NeedleMatch";
+        let mut big_endian = vec![0xFE_u8, 0xFF];
+        for unit in text.encode_utf16() {
+            big_endian.extend_from_slice(&unit.to_be_bytes());
+        }
+        std::fs::write(&big_endian_file, &big_endian).unwrap();
+
         let insensitive = ContentQuery::new("needlematch", false);
         assert!(insensitive.matches_file(&text_file, &|| true));
         assert!(!insensitive.matches_file(&binary_file, &|| true));
         assert!(insensitive.matches_file(&utf16_file, &|| true));
+        assert!(insensitive.matches_file(&big_endian_file, &|| true));
+        assert!(!ContentQuery::new("absent", false).matches_file(&big_endian_file, &|| true));
 
         let sensitive = ContentQuery::new("needlematch", true);
         assert!(!sensitive.matches_file(&text_file, &|| true));
@@ -533,6 +542,53 @@ mod tests {
             OsString::from_wide(&hits[0].name[..hits[0].name.len() - 1]),
             "large.txt"
         );
+    }
+
+    #[test]
+    fn scan_follows_a_chosen_link_but_skips_links_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let other = dir.path().join("other");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(target.join("match.txt"), b"1").unwrap();
+        std::fs::write(other.join("match-hidden.txt"), b"2").unwrap();
+        let root = dir.path().join("root");
+        for (link, to) in [(&root, &target), (&target.join("inner"), &other)] {
+            let status = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(to)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+
+        let filter = SearchFilter {
+            name: Some(Query::new("match".encode_utf16().collect())),
+            ..SearchFilter::default()
+        };
+        let mut found = Vec::new();
+        let mut links = None;
+        scan(
+            root.clone(),
+            0,
+            &filter,
+            || true,
+            |update| {
+                match update {
+                    Update::Hits(batch) => found.extend(batch.into_iter().map(|hit| {
+                        hit.folder
+                            .join(OsString::from_wide(&hit.name[..hit.name.len() - 1]))
+                    })),
+                    Update::Finished(report) => links = Some(report.links),
+                }
+                true
+            },
+        );
+        assert_eq!(found, [root.join("match.txt")]);
+        assert_eq!(links, Some(1));
     }
 
     #[test]

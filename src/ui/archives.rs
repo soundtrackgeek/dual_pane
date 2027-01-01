@@ -1,4 +1,4 @@
-use std::path::Component;
+use std::{ffi::OsStr, path::Component};
 
 use super::*;
 
@@ -245,17 +245,17 @@ impl App {
         if !self.can_queue_transfer() {
             return;
         }
-        let (folder, files) = {
+        let (folder, files, directory) = {
             let listing = pane.listing.borrow();
             if !listing.disk_ready() {
                 return;
             }
-            let files = pane
-                .selection()
-                .filter_map(|row| listing.rows.get(row))
+            let rows = || pane.selection().filter_map(|row| listing.rows.get(row));
+            let files = rows()
                 .map(crate::transfer::Requested::selected)
                 .collect::<Vec<_>>();
-            (listing.path.clone(), files)
+            let directory = rows().next().is_some_and(|entry| entry.directory);
+            (listing.path.clone(), files, directory)
         };
         if files.is_empty() {
             return;
@@ -268,7 +268,8 @@ impl App {
                 folder.clone()
             }
         };
-        let default_name = default_zip_name(&folder, &files);
+        let names = files.iter().map(|file| &*file.name).collect::<Vec<_>>();
+        let default_name = default_zip_name(&folder, &names, directory);
         let stem_len = default_name
             .to_string_lossy()
             .strip_suffix(".zip")
@@ -296,12 +297,13 @@ impl App {
     }
 }
 
-fn default_zip_name(folder: &Path, files: &[crate::transfer::Requested]) -> OsString {
-    if files.len() == 1 {
-        let stem = Path::new(&files[0].name)
+/// `directory` says whether a single selected item is a folder, whose name has no extension.
+fn default_zip_name(folder: &Path, names: &[&OsStr], directory: bool) -> OsString {
+    if let [name] = names {
+        let stem = Path::new(name)
             .file_stem()
-            .filter(|stem| !stem.is_empty())
-            .unwrap_or(&files[0].name);
+            .filter(|stem| !directory && !stem.is_empty())
+            .unwrap_or(name);
         let mut name = stem.to_os_string();
         name.push(".zip");
         name
@@ -339,8 +341,13 @@ mod tests {
             OsString::from("backup.ZIP")
         );
         assert_eq!(
-            default_zip_name(Path::new(r"C:\"), &[]),
+            default_zip_name(Path::new(r"C:\"), &[], false),
             OsString::from("archive.zip")
         );
+        let single = |name: &str, directory| {
+            default_zip_name(Path::new(r"C:\work"), &[OsStr::new(name)], directory)
+        };
+        assert_eq!(single("my.project", true), "my.project.zip");
+        assert_eq!(single("notes.txt", false), "notes.zip");
     }
 }
