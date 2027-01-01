@@ -248,7 +248,7 @@ impl App {
             .clipboard_sequence()
             .filter(|_| report.completed() == report.items.len());
         let action = job.request.action;
-        let clean = !report.failed && !report.aborted && !report.unconfirmed();
+        let clean = report.clean();
         let note = format!("{} · {}", action.verb(), {
             job.report = Some(report);
             job.status()

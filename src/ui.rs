@@ -2049,6 +2049,10 @@ impl App {
         let in_list = control == pane.list;
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        // AltGr arrives as Ctrl+Alt and types characters such as @ on many layouts.
+        if ctrl && unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 {
+            return false;
+        }
         match VIRTUAL_KEY(key) {
             VK_TAB if ctrl => self.cycle_tab(active, shift),
             VK_TAB => self.focus_list(1 - active),
@@ -2788,6 +2792,32 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn altgr_characters_do_not_trigger_ctrl_shortcuts() -> Result<()> {
+        let _apartment = shell::Apartment::enter()?;
+        let window = create_window()?;
+        let app = attach(window, &Workspace::default())?;
+        let filter = app.panes[0].filter;
+        let column = || app.panes[0].listing.borrow().sort.column.index();
+        let mut keys = [0_u8; 256];
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        keys[VK_MENU.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys)? };
+        for key in [VK_2, VK_3, VK_M] {
+            assert!(!app.key(filter, key.0));
+        }
+        assert_eq!(column(), Column::Name.index());
+        keys[VK_MENU.0 as usize] = 0;
+        unsafe { SetKeyboardState(&keys)? };
+        assert!(app.key(filter, VK_2.0));
+        assert_eq!(column(), Column::Size.index());
+        unsafe {
+            SetKeyboardState(&[0; 256])?;
+            DestroyWindow(window)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn dpi_notification_resizes_the_native_controls() -> Result<()> {

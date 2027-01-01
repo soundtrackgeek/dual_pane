@@ -122,7 +122,22 @@ impl Operation {
         }
     }
 }
+
+/// Programs start in the file's own folder, as they do from File Explorer.
+/// Windows rejects extended or very long working directories, so those files
+/// open without one.
+fn launch_directory(path: &Path) -> Option<Vec<u16>> {
+    const MAX_DIRECTORY: usize = 248;
+    let directory = wide(path.parent()?);
+    let verbatim = matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix)) if prefix.kind().is_verbatim()
+    );
+    (directory.len() > 1 && directory.len() <= MAX_DIRECTORY && !verbatim).then_some(directory)
+}
+
 pub fn open(owner: HWND, path: &Path) -> Result<()> {
+    let directory = launch_directory(path);
     let path = wide(path);
     let result = unsafe {
         ShellExecuteW(
@@ -130,7 +145,9 @@ pub fn open(owner: HWND, path: &Path) -> Result<()> {
             w!("open"),
             PCWSTR(path.as_ptr()),
             None,
-            None,
+            directory
+                .as_ref()
+                .map_or(PCWSTR::null(), |directory| PCWSTR(directory.as_ptr())),
             SW_SHOWNORMAL,
         )
     };
@@ -337,6 +354,19 @@ fn extension_key(name: &[u16]) -> Option<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_files_in_their_own_folder_when_windows_allows_it() {
+        let directory = |path: &str| launch_directory(Path::new(path));
+        assert_eq!(directory(r"C:\Tools\run.bat"), Some(wide(r"C:\Tools")));
+        assert_eq!(directory(r"C:\run.bat"), Some(wide(r"C:\")));
+        assert_eq!(
+            directory(r"\\server\share\run.bat"),
+            Some(wide(r"\\server\share\"))
+        );
+        assert_eq!(directory(r"\\?\C:\Tools\run.bat"), None);
+        assert_eq!(directory(&format!(r"C:\{}\run.bat", "a".repeat(250))), None);
+    }
 
     #[test]
     fn extracts_normalized_lowercase_extension_keys() {

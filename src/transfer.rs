@@ -344,6 +344,16 @@ impl Report {
         self.completed
     }
 
+    /// True when every item finished with nothing for the user to review.
+    pub fn clean(&self) -> bool {
+        !self.failed
+            && !self.aborted
+            && !self.unconfirmed
+            && self.items.iter().all(|item| {
+                item.state.completed() && (item.state != ItemState::Packed || item.detail.is_none())
+            })
+    }
+
     pub fn unconfirmed(&self) -> bool {
         self.unconfirmed
     }
@@ -886,11 +896,15 @@ fn run_pack(
         summary: streaming_progress(complete, bytes, total, Duration::ZERO),
         items: Vec::new(),
     });
+    let mut links = 0;
     for index in 0..request.files.len() {
         if !current() {
             report.aborted = true;
             break;
         }
+        let skipped = packer.skipped_links(index);
+        links += skipped;
+        let has_entries = packer.has_entries(index);
         let result = packer.item(index, current, |count| {
             bytes += count as u128;
             if last.elapsed() >= Duration::from_millis(100) {
@@ -902,9 +916,16 @@ fn run_pack(
             }
         });
         let (state, detail) = match result {
+            Ok(()) if !has_entries => (
+                ItemState::Skipped,
+                Some("This is a link. Links are not packed.".into()),
+            ),
             Ok(()) => {
                 complete += 1;
-                (ItemState::Packed, None)
+                (
+                    ItemState::Packed,
+                    (skipped > 0).then(|| links_left_out(skipped)),
+                )
             }
             Err(error) if !current() || error.kind() == io::ErrorKind::Interrupted => {
                 report.aborted = true;
@@ -935,7 +956,9 @@ fn run_pack(
             break;
         }
     }
-    if !report.aborted && !report.failed {
+    if !report.aborted && !report.failed && complete == 0 {
+        report.note = "No archive was created · the selection contains only links".into();
+    } else if !report.aborted && !report.failed {
         match packer.finish(current) {
             Ok(()) => {
                 report.completed = complete;
@@ -944,6 +967,10 @@ fn run_pack(
                     archive_name.to_string_lossy(),
                     grouped(complete as u64)
                 );
+                if links > 0 {
+                    report.note.push_str(" · ");
+                    report.note.push_str(&links_left_out(links));
+                }
             }
             Err(error) => {
                 let canceled_now = !current() || error.kind() == io::ErrorKind::Interrupted;
@@ -981,6 +1008,14 @@ fn run_pack(
         };
     }
     report
+}
+
+fn links_left_out(count: usize) -> String {
+    format!(
+        "{} {} not packed",
+        grouped(count as u64),
+        if count == 1 { "link was" } else { "links were" }
+    )
 }
 
 fn io_error(error: io::Error) -> Error {
@@ -1193,6 +1228,60 @@ fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packing_reports_links_instead_of_claiming_they_were_packed() {
+        let root = tempfile::tempdir().unwrap();
+        let [source, target, outside] = ["source", "target", "outside"].map(|name| {
+            let path = root.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            path
+        });
+        std::fs::write(source.join("plain.txt"), b"plain").unwrap();
+        std::fs::create_dir(source.join("mixed")).unwrap();
+        for link in [source.join("link"), source.join("mixed").join("link")] {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(&outside)
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+        }
+        let pack = |archive: &str, names: &[&str]| {
+            let files = names
+                .iter()
+                .map(|name| Requested {
+                    name: name.into(),
+                    target: None,
+                    stamp: None,
+                    path: None,
+                    replacement: None,
+                    identity: None,
+                })
+                .collect();
+            let request = Request::pack([source.clone(), target.clone()], files, archive.into());
+            run(&request, 0, Arc::default(), |_| {})
+        };
+
+        let report = pack("mixed.zip", &["plain.txt", "link", "mixed"]);
+        assert!(report.items[0].state == ItemState::Packed && report.items[0].detail.is_none());
+        assert!(report.items[1].state == ItemState::Skipped);
+        assert!(report.items[2].state == ItemState::Packed && report.items[2].detail.is_some());
+        assert_eq!(report.completed(), 2);
+        assert!(!report.clean());
+        assert!(report.note.contains("2 links were not packed"));
+        // A folder that holds only links is still kept as an empty folder.
+        let index = archive::index(&target.join("mixed.zip"), || true).unwrap();
+        assert!(index.entries("mixed").unwrap().is_empty());
+
+        let report = pack("links.zip", &["link"]);
+        assert_eq!(report.completed(), 0);
+        assert!(!report.clean());
+        assert!(!target.join("links.zip").exists());
+        assert!(pack("plain.zip", &["plain.txt"]).clean());
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2);
+    }
 
     #[test]
     fn distinguishes_shell_move_completion_from_skip_and_unknown() {

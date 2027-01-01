@@ -3,7 +3,10 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -13,17 +16,23 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, FILETIME, SYSTEMTIME},
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, FILETIME, HANDLE, SYSTEMTIME},
         Storage::FileSystem::{
             FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            MOVE_FILE_FLAGS, MoveFileExW, SetFileAttributesW,
+            FILE_WRITE_ATTRIBUTES, MOVE_FILE_FLAGS, MoveFileExW, SetFileAttributesW, SetFileTime,
         },
-        System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime},
+        System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+            TzSpecificLocalTimeToSystemTimeEx,
+        },
     },
     core::PCWSTR,
 };
-use zip::{CompressionMethod, ZipArchive, ZipWriter, read::ZipFileEntry, write::SimpleFileOptions};
+use zip::{
+    CompressionMethod, DateTime, ZipArchive, ZipWriter, read::ZipFileEntry,
+    write::SimpleFileOptions,
+};
 
 use crate::{
     compare::{self, Identity, Stamp},
@@ -144,11 +153,58 @@ fn modified(entry: &ZipFileEntry<'_>) -> FILETIME {
     let mut utc = SYSTEMTIME::default();
     let mut output = FILETIME::default();
     unsafe {
-        if TzSpecificLocalTimeToSystemTime(None, &local, &mut utc).is_ok() {
+        if TzSpecificLocalTimeToSystemTimeEx(None, &local, &mut utc).is_ok() {
             let _ = SystemTimeToFileTime(&utc, &mut output);
         }
     }
     output
+}
+
+/// ZIP stores local time from 1980 through 2107 in two-second steps.
+fn zip_time(ticks: u64) -> DateTime {
+    let time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    if unsafe {
+        FileTimeToSystemTime(&time, &mut utc)
+            .and_then(|()| SystemTimeToTzSpecificLocalTimeEx(None, &utc, &mut local))
+    }
+    .is_err()
+    {
+        return DateTime::default();
+    }
+    DateTime::from_date_and_time(
+        local.wYear,
+        local.wMonth as u8,
+        local.wDay as u8,
+        local.wHour as u8,
+        local.wMinute as u8,
+        local.wSecond as u8,
+    )
+    .unwrap_or_default()
+}
+
+/// Dates are best effort, since some file systems cannot store them.
+fn set_modified(file: &File, time: FILETIME) {
+    if time != FILETIME::default() {
+        unsafe {
+            let _ = SetFileTime(HANDLE(file.as_raw_handle()), None, None, Some(&time));
+        }
+    }
+}
+
+fn set_directory_modified(path: &Path, time: FILETIME) {
+    if let Ok(directory) = OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+    {
+        set_modified(&directory, time);
+    }
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -303,6 +359,13 @@ struct PackEntry {
     archive_name: String,
     directory: bool,
     size: u64,
+    modified: DateTime,
+}
+
+#[derive(Default)]
+struct PackGroup {
+    entries: Vec<PackEntry>,
+    links: usize,
 }
 
 pub struct Packer {
@@ -311,7 +374,7 @@ pub struct Packer {
     _root: File,
     staged_file: PathBuf,
     target: PathBuf,
-    groups: Vec<Vec<PackEntry>>,
+    groups: Vec<PackGroup>,
     buffer: Vec<u8>,
     pub total: u128,
 }
@@ -347,13 +410,13 @@ impl Packer {
         let mut total = 0_u128;
         for name in names {
             current(&check)?;
-            let mut entries = Vec::new();
+            let mut group = PackGroup::default();
             let full = source_dir.join(name);
             let top = name
                 .to_str()
                 .ok_or_else(|| io::Error::other("An item name is not valid UTF-8 for ZIP."))?;
-            collect_pack_entries(&full, top, &mut entries, &mut total, &check)?;
-            groups.push(entries);
+            collect_pack_entries(&full, top, &mut group, &mut total, &check)?;
+            groups.push(group);
         }
 
         let stage = Stage::create(&destination)?;
@@ -375,6 +438,15 @@ impl Packer {
         })
     }
 
+    /// Links are never followed, so callers must report the ones left out.
+    pub fn skipped_links(&self, index: usize) -> usize {
+        self.groups[index].links
+    }
+
+    pub fn has_entries(&self, index: usize) -> bool {
+        !self.groups[index].entries.is_empty()
+    }
+
     pub fn item(
         &mut self,
         index: usize,
@@ -386,11 +458,12 @@ impl Packer {
             .writer
             .as_mut()
             .ok_or_else(|| io::Error::other("The archive writer is already closed."))?;
-        for entry in &self.groups[index] {
+        for entry in &self.groups[index].entries {
             current(&check)?;
             if entry.directory {
-                let options =
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+                let options = SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Stored)
+                    .last_modified_time(entry.modified);
                 writer
                     .add_directory(&entry.archive_name, options)
                     .map_err(io::Error::other)?;
@@ -398,6 +471,7 @@ impl Packer {
             }
             let options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
+                .last_modified_time(entry.modified)
                 .large_file(entry.size > u32::MAX as u64);
             writer
                 .start_file(&entry.archive_name, options)
@@ -456,30 +530,24 @@ impl Packer {
 fn collect_pack_entries(
     path: &Path,
     relative: &str,
-    out: &mut Vec<PackEntry>,
+    group: &mut PackGroup,
     total: &mut u128,
     check: &impl Fn() -> bool,
 ) -> io::Result<()> {
     current(check)?;
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        group.links += 1;
         return Ok(());
     }
+    let modified = zip_time(metadata.last_write_time());
     if metadata.is_dir() {
+        let before = group.entries.len();
         let mut children = Vec::new();
         for entry in fs::read_dir(path)? {
             current(check)?;
             let entry = entry?;
             children.push(entry.file_name());
-        }
-        if children.is_empty() {
-            out.push(PackEntry {
-                source: path.to_path_buf(),
-                archive_name: format!("{relative}/"),
-                directory: true,
-                size: 0,
-            });
-            return Ok(());
         }
         children.sort();
         for child in children {
@@ -487,16 +555,27 @@ fn collect_pack_entries(
                 return Err(io::Error::other("A file name is not valid UTF-8 for ZIP."));
             };
             let next_rel = format!("{relative}/{child_str}");
-            collect_pack_entries(&path.join(&child), &next_rel, out, total, check)?;
+            collect_pack_entries(&path.join(&child), &next_rel, group, total, check)?;
+        }
+        // Keep folders that are empty or contain only skipped links.
+        if group.entries.len() == before {
+            group.entries.push(PackEntry {
+                source: path.to_path_buf(),
+                archive_name: format!("{relative}/"),
+                directory: true,
+                size: 0,
+                modified,
+            });
         }
     } else if metadata.is_file() {
         let size = metadata.len();
         *total += u128::from(size);
-        out.push(PackEntry {
+        group.entries.push(PackEntry {
             source: path.to_path_buf(),
             archive_name: relative.to_owned(),
             directory: false,
             size,
+            modified,
         });
     }
     Ok(())
@@ -507,6 +586,7 @@ struct Member {
     relative: Box<str>,
     directory: bool,
     size: u64,
+    modified: FILETIME,
 }
 
 pub struct Extractor {
@@ -574,6 +654,7 @@ impl Extractor {
                     relative: relative.into(),
                     directory,
                     size,
+                    modified: modified(&entry),
                 });
             }
         }
@@ -651,6 +732,12 @@ impl Extractor {
                     )?;
                 }
             }
+            // Writing children updates folder dates, so restore those last.
+            for member in members.iter().filter(|member| member.directory) {
+                let mut path = output.clone();
+                path.extend(member.relative.split('/').filter(|part| !part.is_empty()));
+                set_directory_modified(&path, member.modified);
+            }
             drop(payload);
         } else {
             if members.len() != 1 {
@@ -724,7 +811,9 @@ fn write_member(
             "The ZIP member did not match its recorded size.",
         ));
     }
-    output.flush()
+    output.flush()?;
+    set_modified(&output, member.modified);
+    Ok(())
 }
 
 fn lock_directory(path: &Path) -> io::Result<File> {
@@ -862,6 +951,56 @@ mod tests {
         assert!(matches!(existing, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
 
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_file_and_folder_dates_through_a_zip() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("src");
+        let dest = root.path().join("dst");
+        fs::create_dir_all(source.join("folder").join("empty"))?;
+        fs::create_dir(&dest)?;
+        // One winter and one summer date, both on even seconds.
+        let winter = UNIX_EPOCH + std::time::Duration::from_secs(1_705_320_000);
+        let summer = UNIX_EPOCH + std::time::Duration::from_secs(1_721_044_800);
+        for (path, date) in [("a.txt", winter), ("folder/b.txt", summer)] {
+            let file = File::create(source.join(path))?;
+            file.set_modified(date)?;
+        }
+        let ticks = 133_497_936_000_000_000_u64;
+        set_directory_modified(
+            &source.join("folder").join("empty"),
+            FILETIME {
+                dwLowDateTime: ticks as u32,
+                dwHighDateTime: (ticks >> 32) as u32,
+            },
+        );
+        let empty_date = fs::metadata(source.join("folder").join("empty"))?.modified()?;
+
+        let names = [OsString::from("a.txt"), OsString::from("folder")];
+        let mut packer = Packer::prepare(&source, &dest, OsStr::new("x.zip"), &names, || true)?;
+        for index in 0..names.len() {
+            packer.item(index, || true, |_| {})?;
+        }
+        packer.finish(|| true)?;
+        let zip = dest.join("x.zip");
+        let index = index(&zip, || true)?;
+        let mut extract = Extractor::prepare(
+            &zip,
+            &index.source(Arc::from("")),
+            &dest,
+            names.iter().map(OsString::as_os_str),
+            || true,
+        )?;
+        for (index, name) in names.iter().enumerate() {
+            extract.item(index, name, || true, |_| {})?;
+        }
+        let date = |path: &str| fs::metadata(dest.join(path))?.modified();
+        assert_eq!(date("a.txt")?, winter);
+        assert_eq!(date("folder/b.txt")?, summer);
+        assert_eq!(date("folder/empty")?, empty_date);
+        assert_eq!(zip_time(0), DateTime::default());
         Ok(())
     }
 

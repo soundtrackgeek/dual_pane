@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.0-rc.18] - 2027-01-01
+
+### Fixed
+
+- **Pack to ZIP** now reports junctions and symlinks as skipped instead of marking them **Packed**, and notes how many links inside selected folders were left out. The **Transfers** panel stays open when any item was skipped, and a selection of only links no longer creates an empty archive.
+- Packing to ZIP now stores each file's modified date instead of 1980-01-01, and extracting restores the dates stored in the archive.
+- Typing AltGr characters such as `@`, `£`, and `µ` on Nordic and other keyboard layouts no longer triggers Ctrl shortcuts.
+- Scripts and programs opened from Filehelm now start in their own folder.
+
 ## [1.0.0-rc.17] - 2026-11-21
 
 ### Added
