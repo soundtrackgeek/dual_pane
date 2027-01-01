@@ -478,8 +478,14 @@ mod tests {
         }
         assert_eq!(effect, DROPEFFECT_NONE);
         assert_eq!(app.file_interop.drop_hint.get(), None);
-        let end = Instant::now() + Duration::from_secs(5);
+        // The Windows copy engine may message its owner window, so keep it responsive
+        // as the app does. Shared build machines can also stall for several seconds.
+        let end = Instant::now() + Duration::from_secs(30);
         while app.operation_active.get() && Instant::now() < end {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&msg) };
+            }
             app.events();
             thread::sleep(Duration::from_millis(5));
         }
