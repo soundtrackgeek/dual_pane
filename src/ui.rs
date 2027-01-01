@@ -117,6 +117,8 @@ const RIGHT_FORWARD: u16 = 188;
 const PAIRS: u16 = 189;
 const SCAN_TIMER: usize = 200;
 const REFRESH_TIMER: usize = 210;
+const UPDATE_TIMER: usize = 212;
+const UPDATE_RETRY_TIMER: usize = 213;
 
 enum Event {
     Directory(Update),
@@ -130,7 +132,10 @@ enum Event {
     HistoryLoaded(usize, std::io::Result<Vec<Arc<crate::undo::Group>>>),
     HistoryReviewed(usize, Vec<crate::undo::Check>),
     UndoFinished(std::io::Result<crate::undo::Applied>),
-    UpdateChecked(std::result::Result<Option<crate::update::Release>, String>),
+    UpdateChecked {
+        manual: bool,
+        result: std::result::Result<Option<crate::update::Release>, String>,
+    },
     UpdateDownloaded(std::result::Result<crate::update::Prepared, String>),
     FolderSize(SizeResult),
 }
@@ -286,7 +291,9 @@ struct App {
     operation_active: Cell<bool>,
     operation_status: RefCell<String>,
     checking_update: Cell<bool>,
+    downloading_update: Cell<bool>,
     update_note: Cell<&'static str>,
+    available_update: RefCell<Option<crate::update::Release>>,
     pending_update: RefCell<Option<crate::update::Prepared>>,
     events: Receiver<Event>,
     sender: Sender<Event>,
@@ -341,6 +348,7 @@ pub fn run() -> Result<()> {
         app.activate_tab(1);
         let _ = ShowWindow(window, SW_SHOW);
         app.focus_list(0);
+        app.start_automatic_updates();
 
         let mut msg = MSG::default();
         loop {
@@ -819,7 +827,9 @@ impl App {
             operation_active: Cell::new(false),
             operation_status: RefCell::new(String::new()),
             checking_update: Cell::new(false),
+            downloading_update: Cell::new(false),
             update_note: Cell::new(""),
+            available_update: RefCell::default(),
             pending_update: RefCell::default(),
             events,
             sender,
@@ -1905,7 +1915,13 @@ impl App {
                 Event::HistoryLoaded(id, result) => self.receive_undo_history(id, result),
                 Event::HistoryReviewed(id, checks) => self.receive_undo_review(id, checks),
                 Event::UndoFinished(applied) => self.finish_undo(applied),
-                Event::UpdateChecked(result) => self.finish_update_check(result),
+                Event::UpdateChecked { manual, result } => {
+                    if manual {
+                        self.finish_update_check(result);
+                    } else {
+                        self.finish_automatic_check(result);
+                    }
+                }
                 Event::UpdateDownloaded(result) => {
                     if self.finish_update_download(result) {
                         return;
@@ -1923,6 +1939,7 @@ impl App {
         match command {
             file_menu::SETTINGS => self.show_settings(),
             file_menu::UPDATE => self.start_update_check(),
+            file_menu::INSTALL_UPDATE => self.install_update(),
             file_menu::ABOUT => self.show_about(),
             COPY => self.start_transfer(Transfer::Copy),
             MOVE => self.start_transfer(Transfer::Move),
@@ -2674,6 +2691,15 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_TIMER if wparam.0 == context_menu::RIGHT_HOLD_TIMER => {
                     app.right_hold_fired();
+                    return LRESULT(0);
+                }
+                WM_TIMER if wparam.0 == UPDATE_TIMER => {
+                    app.check_automatically();
+                    return LRESULT(0);
+                }
+                WM_TIMER if wparam.0 == UPDATE_RETRY_TIMER => {
+                    app.kill_timer(UPDATE_RETRY_TIMER);
+                    app.install_pending_update();
                     return LRESULT(0);
                 }
                 WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => app.apply_theme(),

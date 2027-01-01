@@ -12,7 +12,9 @@ Both packages use the same per-user workspace and Undo history, including existi
 
 Open the **File** menu with **Alt+F**. Choose **Settings** to switch between the System, Light, and Dark themes. The File menu and its bar follow the selected theme. In System mode, they follow the Windows app theme. Filehelm applies the theme when you confirm and saves it with your workspace on exit. Choose **About** to see the version you’re running.
 
-Choose **File → Update**, then **Install update**. Filehelm downloads and verifies the update, saves your workspace, and reopens when installation finishes. It runs the MSI for installed copies and replaces only the executable for portable copies. If file operations are active or transfers are queued, finish them and choose **File → Update** again to apply the downloaded update. Stable builds offer stable updates, and prerelease builds also offer newer prereleases.
+Filehelm checks GitHub Releases for a new version when it opens and every 30 minutes while it runs. When one is available, **Update to** and the version number appears in the menu bar. Click it, or press **Alt+U**, and Filehelm downloads and verifies the update, saves your workspace, installs it, and reopens. Automatic checks never interrupt you, and a failed one is retried at the next check.
+
+To check right away, choose **File → Check for updates**, then **Install update** if one is found. Filehelm runs the MSI for installed copies and replaces only the executable for portable copies. If file operations are active or transfers are queued, finish them and click **Install update** in the menu bar to apply the downloaded update. If a dialog is open, the update waits until you close it. Stable builds offer stable updates, and prerelease builds also offer newer prereleases.
 
 If you’re running rc.4 or earlier, install this release from GitHub once to get the in-app installer.
 

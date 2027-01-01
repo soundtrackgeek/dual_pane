@@ -31,6 +31,16 @@ impl Palette {
         )
     }
 
+    pub fn highlight_colors(&self, selected: bool, disabled: bool) -> (COLORREF, COLORREF) {
+        if disabled {
+            (self.strip, self.muted)
+        } else if selected {
+            (self.text, self.surface)
+        } else {
+            (self.accent, self.surface)
+        }
+    }
+
     pub fn new(theme: Theme) -> Self {
         let mut light = 1_u32;
         let mut bytes = size_of::<u32>() as u32;

@@ -15,14 +15,14 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES: &str = "https://github.com/soundtrackgeek/dual_pane/releases";
 const MAX_PACKAGE: usize = 64 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Release {
     pub version: Version,
     msi: Asset,
     portable: Asset,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Asset {
     name: String,
     size: usize,
@@ -184,6 +184,20 @@ fn fetch(host: PCWSTR, path: PCWSTR, limit: usize, redirect: bool) -> Result<Vec
         200 => Err("GitHub returned more data than expected.".into()),
         403 | 429 => Err("GitHub refused the update check. Try again later.".into()),
         _ => Err(format!("GitHub returned HTTP {status}.")),
+    }
+}
+
+#[cfg(test)]
+pub fn sample_release(version: &str) -> Release {
+    let asset = Asset {
+        name: String::new(),
+        size: 0,
+        digest: String::new(),
+    };
+    Release {
+        version: Version::parse(version).unwrap(),
+        msi: asset.clone(),
+        portable: asset,
     }
 }
 

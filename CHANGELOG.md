@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.0-rc.19] - 2027-01-01
+
+### Added
+
+- Filehelm now checks for updates when it opens and every 30 minutes while it runs, without interrupting you.
+- When a new version is available, an **Update to** button appears in the menu bar (**Alt+U**). One click downloads, verifies, and installs the update, then reopens Filehelm with your workspace.
+
+### Changed
+
+- **File → Update** is now **File → Check for updates**.
+- A downloaded update waits for open dialogs to close before it restarts Filehelm.
+
 ## [1.0.0-rc.18] - 2027-01-01
 
 ### Fixed
