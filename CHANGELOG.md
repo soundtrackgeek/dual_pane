@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.0-rc.24] - 2027-01-02
+
+### Added
+
+- Rename a file or folder directly in the list, as in File Explorer: click the name of the selected item again after a short pause. **Enter** or clicking elsewhere saves the name, and **Esc** cancels. **F2** still opens the rename dialog.
+
+### Changed
+
+- Holding the right mouse button now opens the context menu after 0.4 seconds instead of 2.
+
 ## [1.0.0-rc.23] - 2027-01-01
 
 ### Added

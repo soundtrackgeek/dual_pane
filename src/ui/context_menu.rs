@@ -7,7 +7,7 @@ pub(super) const OPEN_TERMINAL: u16 = 196;
 pub(super) const OPEN_EXPLORER: u16 = 197;
 pub(super) const PROPERTIES: u16 = 198;
 pub(super) const RIGHT_HOLD_TIMER: usize = 220;
-const RIGHT_HOLD_MS: u32 = 2000;
+const RIGHT_HOLD_MS: u32 = 400;
 
 #[derive(Clone, Copy)]
 pub(super) struct RightDrag {

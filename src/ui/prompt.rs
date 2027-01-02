@@ -273,7 +273,7 @@ unsafe extern "system" fn dialog_proc(
     0
 }
 
-fn invalid_name(value: &OsStr) -> Option<&'static str> {
+pub(super) fn invalid_name(value: &OsStr) -> Option<&'static str> {
     let units = value.encode_wide().collect::<Vec<_>>();
     crate::directory::filename_issue(&units)
 }

@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    ffi::{OsString, c_void},
+    ffi::{OsStr, OsString, c_void},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     sync::{
@@ -20,6 +20,7 @@ use windows::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
             LibraryLoader::GetModuleHandleW,
             Registry::*,
+            Threading::GetCurrentThreadId,
         },
         UI::{
             Accessibility::{
@@ -54,6 +55,7 @@ mod drives;
 mod file_interop;
 mod file_menu;
 mod find_files;
+mod inline_rename;
 mod navigation;
 mod paint;
 mod pairs;
@@ -71,6 +73,7 @@ use workspace::Workspace;
 
 const WAKE: u32 = WM_APP + 1;
 const FIND_WAKE: u32 = WM_APP + 2;
+const RENAME_ENTERED: u32 = WM_APP + 3;
 const COPY: u16 = 101;
 const MOVE: u16 = 102;
 const REFRESH: u16 = 103;
@@ -300,6 +303,7 @@ struct App {
     find_files: find_files::FindFiles,
     quick_view: quick_view::QuickView,
     batch_rename: batch_rename::BatchRename,
+    inline_rename: inline_rename::InlineRename,
     file_interop: file_interop::FileInterop,
     undo_store: Arc<crate::undo::Store>,
     undo_history: undo_history::History,
@@ -410,6 +414,9 @@ pub fn run() -> Result<()> {
                             let _ = TranslateMessage(&msg);
                             DispatchMessageW(&msg);
                         }
+                        continue;
+                    }
+                    if app.inline_rename_key(&msg) {
                         continue;
                     }
                     if msg.message == WM_SYSKEYDOWN
@@ -616,7 +623,11 @@ impl Pane {
             PCWSTR::null(),
             WS_TABSTOP
                 | WINDOW_STYLE(
-                    LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
+                    LVS_REPORT
+                        | LVS_OWNERDATA
+                        | LVS_SHOWSELALWAYS
+                        | LVS_SHAREIMAGELISTS
+                        | LVS_EDITLABELS,
                 ),
             141 + index as u16,
         )?;
@@ -838,6 +849,7 @@ impl App {
             find_files: Default::default(),
             quick_view: Default::default(),
             batch_rename: Default::default(),
+            inline_rename: Default::default(),
             file_interop: Default::default(),
             undo_store: Arc::new(crate::undo::Store::new(workspace.persist)),
             undo_history: Default::default(),
@@ -1791,26 +1803,28 @@ impl App {
         let Some(original) = source.file_name() else {
             return;
         };
-        let stem = if directory {
-            original
-        } else {
-            source.file_stem().unwrap_or(original)
-        };
         let name = prompt::name(
             self.window,
             self.font.get(),
             w!("Rename"),
             original,
-            stem.encode_wide().count(),
+            inline_rename::stem_length(&source, directory),
         );
         self.focus_list(index);
         if let Some(name) = name
             && name != original
         {
-            let mut changes = Changes::folder(pane.listing.borrow().path.clone());
-            changes.rename = Some((wide(original), wide(&name)));
-            self.submit(Operation::Rename { source, name }, changes);
+            self.submit_rename(source, name);
         }
+    }
+
+    fn submit_rename(&self, source: PathBuf, name: OsString) {
+        let (Some(folder), Some(original)) = (source.parent(), source.file_name()) else {
+            return;
+        };
+        let mut changes = Changes::folder(folder.to_owned());
+        changes.rename = Some((wide(original), wide(&name)));
+        self.submit(Operation::Rename { source, name }, changes);
     }
 
     fn create_folder(&self) {
@@ -1962,24 +1976,34 @@ impl App {
         }
         self.pump_transfers();
     }
+    fn receive_update(&self, update: Update) {
+        match self.defer_while_renaming(update) {
+            Some(Update::Archive { pane, id, index }) => {
+                self.finish_archive(pane, id, index.map(Arc::new))
+            }
+            Some(Update::Directory {
+                pane,
+                id,
+                preview,
+                entries,
+                free_space,
+            }) => self.receive_directory(pane, id, preview, entries, free_space),
+            Some(Update::View { pane, id, rows })
+                if self.panes[pane].listing.borrow().view_request == id =>
+            {
+                self.apply_rows(pane, rows);
+            }
+            Some(Update::View { .. }) | None => {}
+        }
+    }
+
     fn events(&self) {
+        for update in self.take_deferred_updates() {
+            self.receive_update(update);
+        }
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Directory(Update::Archive { pane, id, index }) => {
-                    self.finish_archive(pane, id, index.map(Arc::new))
-                }
-                Event::Directory(Update::Directory {
-                    pane,
-                    id,
-                    preview,
-                    entries,
-                    free_space,
-                }) => self.receive_directory(pane, id, preview, entries, free_space),
-                Event::Directory(Update::View { pane, id, rows }) => {
-                    if self.panes[pane].listing.borrow().view_request == id {
-                        self.apply_rows(pane, rows);
-                    }
-                }
+                Event::Directory(update) => self.receive_update(update),
                 Event::Watch(index, id, notice) => self.receive_watch(index, id, notice),
                 Event::Operation(verb, changes, result) => {
                     self.finish_operation(verb, changes, result)
@@ -2232,6 +2256,16 @@ impl App {
         true
     }
 
+    fn edit_colors(&self, wparam: WPARAM) -> LRESULT {
+        let palette = self.palette.borrow();
+        let dc = HDC(wparam.0 as _);
+        unsafe {
+            SetTextColor(dc, palette.text);
+            SetBkColor(dc, palette.surface);
+        }
+        LRESULT(palette.surface_brush.0 as isize)
+    }
+
     fn notify(&self, data: LPARAM) -> LRESULT {
         let header = unsafe { &*(data.0 as *const NMHDR) };
         if let Some(index) = self
@@ -2335,6 +2369,17 @@ impl App {
             }
             NM_SETFOCUS => self.active(index),
             LVN_BEGINDRAG => self.start_file_drag(index),
+            LVN_BEGINLABELEDITW => {
+                let info = unsafe { &*(data.0 as *const NMLVDISPINFOW) };
+                let allowed = self.begin_inline_rename(index, info.item.iItem as usize);
+                return LRESULT(isize::from(!allowed));
+            }
+            LVN_ENDLABELEDITW => {
+                let text = unsafe { (*(data.0 as *const NMLVDISPINFOW)).item.pszText };
+                let name =
+                    (!text.is_null()).then(|| OsString::from_wide(unsafe { text.as_wide() }));
+                self.end_inline_rename(name);
+            }
             LVN_COLUMNCLICK => {
                 let click = unsafe { &*(data.0 as *const NMLISTVIEW) };
                 if let Some(column) = Column::from_index(click.iSubItem as usize) {
@@ -2656,6 +2701,16 @@ unsafe extern "system" fn control_proc(
                     return app.draw_header(window, &*(lparam.0 as *const NMCUSTOMDRAW));
                 }
             }
+            WM_LBUTTONDOWN => {
+                if let Some(app) = app() {
+                    app.list_clicked(window);
+                }
+            }
+            WM_CTLCOLOREDIT => {
+                if let Some(app) = app() {
+                    return app.edit_colors(wparam);
+                }
+            }
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
                 if let Some(app) = app()
                     && app.right_button_down(window, point(lparam))
@@ -2707,6 +2762,10 @@ unsafe extern "system" fn window_proc(
                 }
                 FIND_WAKE => {
                     app.receive_find_update(wparam.0);
+                    return LRESULT(0);
+                }
+                RENAME_ENTERED => {
+                    app.finish_inline_rename();
                     return LRESULT(0);
                 }
                 WM_NOTIFY => return app.notify(lparam),
@@ -2769,13 +2828,7 @@ unsafe extern "system" fn window_proc(
                         return result;
                     }
                 }
-                WM_CTLCOLOREDIT => {
-                    let palette = app.palette.borrow();
-                    let dc = HDC(wparam.0 as _);
-                    SetTextColor(dc, palette.text);
-                    SetBkColor(dc, palette.surface);
-                    return LRESULT(palette.surface_brush.0 as isize);
-                }
+                WM_CTLCOLOREDIT => return app.edit_colors(wparam),
                 WM_SIZE => {
                     app.layout();
                     return LRESULT(0);

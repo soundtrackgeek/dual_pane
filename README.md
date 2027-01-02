@@ -72,6 +72,7 @@ Click a drive button above a pane’s path field to open that drive’s root in 
 | Num + / Num - | Select / deselect visible items matching a wildcard or substring pattern |
 | Num * / Ctrl+Shift+I | Invert the current selection in the active pane |
 | F2 | Rename the selected file or folder |
+| Click a selected name again | Rename it directly in the list |
 | Ctrl+M | Review a batch rename for the selected files |
 | F3 | Preview the focused file in Quick View |
 | F5 / F6 | Queue a confirmed copy / move to the opposite pane. F5 extracts from a ZIP. |
@@ -84,10 +85,10 @@ Click a drive button above a pane’s path field to open that drive’s root in 
 | Alt+Enter | Open Windows Properties for the selected item or active folder |
 | Space | Toggle selection and calculate the focused folder's recursive size |
 | Alt+Shift+Enter | Calculate recursive sizes for all visible folders in the active pane |
-| Shift+F10 / Hold right-click (2s) | Open the item or folder context menu in a file list |
+| Shift+F10 / Hold right-click | Open the item or folder context menu in a file list |
 | Alt+V | Open the View menu |
 
-You can double-click a row to open it, right-click to toggle selection or hold and drag with the right mouse button to select multiple rows, hold right-click for 2 seconds (or press **Shift+F10** / the Menu key) for the context menu (including **Open in File Explorer**, **Open in Terminal**, **Copy path**, and **Properties**), use Ctrl or Shift to select multiple rows, and drag the divider to resize the panes. The active pane is marked above its path field. The View menu offers System, Light, and Dark themes.
+You can double-click a row to open it, click the name of a selected file or folder a second time after a short pause to rename it in place (**Enter** saves, **Esc** cancels), right-click to toggle selection or hold and drag with the right mouse button to select multiple rows, hold right-click briefly (or press **Shift+F10** / the Menu key) for the context menu (including **Open in File Explorer**, **Open in Terminal**, **Copy path**, and **Properties**), use Ctrl or Shift to select multiple rows, and drag the divider to resize the panes. The active pane is marked above its path field. The View menu offers System, Light, and Dark themes.
 
 Each tab remembers its folder, sort, filter, scroll position, and focused item. A single selected item is restored when it is still visible. Reopening a tab reloads its folder. Each pane keeps at least one tab, supports up to 32 tabs, and keeps Back/Forward history for the current session.
 
@@ -132,7 +133,7 @@ Select one or more `.zip`, `.7z`, or `.rar` files and press **Alt+F9**, or choos
 - **Overwrite existing files** replaces files that have the same name. When it is off, existing files are kept and counted in the job results.
 - **Unpack each archive to a separate subfolder** creates a folder named after each archive.
 
-Right-click an archive (hold for 2 seconds, or press **Shift+F10**) for **Extract files…**, which opens the same dialog, **Extract here**, and **Extract to** a folder named after the archive. The last two start right away and keep existing files. If WinRAR or 7-Zip is installed, its own menu appears below them with the same options as in File Explorer. Those commands run in that program, not in **Transfers**.
+Right-click an archive (hold briefly, or press **Shift+F10**) for **Extract files…**, which opens the same dialog, **Extract here**, and **Extract to** a folder named after the archive. The last two start right away and keep existing files. If WinRAR or 7-Zip is installed, its own menu appears below them with the same options as in File Explorer. Those commands run in that program, not in **Transfers**.
 
 Each archive is unpacked into a hidden folder first and moved into place once all of it has been read, so a damaged archive or a canceled job adds nothing. Existing folders are merged. Files keep their dates and the mark of an archive downloaded from the internet. Links and names that could lead outside the destination are left out and reported.
 
