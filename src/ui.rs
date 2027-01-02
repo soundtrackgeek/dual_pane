@@ -60,6 +60,7 @@ mod navigation;
 mod paint;
 mod pairs;
 mod path_field;
+mod placement;
 mod prompt;
 mod quick_view;
 mod shell_menu;
@@ -387,8 +388,11 @@ pub fn run() -> Result<()> {
         }
         app.activate_tab(0);
         app.activate_tab(1);
-        let _ = ShowWindow(window, SW_SHOW);
-        app.focus_list(0);
+        let show = workspace
+            .window
+            .map_or(SW_SHOW, |placement| placement.restore(window));
+        let _ = ShowWindow(window, show);
+        app.focus_list(workspace.active_pane);
         app.start_automatic_updates();
 
         let mut msg = MSG::default();
@@ -1635,6 +1639,9 @@ impl App {
             .as_ref()
             .filter(|(epoch, _)| *epoch == listing.selection_epoch)
             .map(|(_, name)| name.as_slice());
+        let restored = restore
+            .map(|state| state.selected_names().collect::<HashSet<_>>())
+            .unwrap_or_default();
         let total = rows.len();
         let keep_viewport = listing.keep_viewport || restore.is_some();
         let fallback_top = restore.map_or(native_top.max(0) as usize, |state| state.top_index);
@@ -1651,7 +1658,7 @@ impl App {
             for (row, entry) in rows.iter().enumerate() {
                 if let Some(state) = restore {
                     let name = &entry.name[..entry.name.len() - 1];
-                    if name == state.selected {
+                    if restored.contains(name) {
                         selected_rows.push(row);
                     }
                     if name == state.focused {
@@ -2516,6 +2523,8 @@ impl App {
                 theme: self.theme.get(),
                 show_hidden: self.show_hidden.get(),
                 split: self.split.get(),
+                active_pane: self.active.get(),
+                window: placement::Placement::capture(self.window),
                 persist: true,
             };
             settings.save()?;
@@ -3136,6 +3145,58 @@ mod tests {
             assert!(top < row && row + 1 < top + page, "{top} {row} {page}");
         }
         assert_eq!(send(header, HDM_GETITEMCOUNT, 0, 0), 4);
+        unsafe { DestroyWindow(window)? };
+        Ok(())
+    }
+
+    #[test]
+    fn a_reopened_tab_selects_the_same_files() -> Result<()> {
+        let _apartment = shell::Apartment::enter()?;
+        let window = create_window()?;
+        let app = attach(window, &Workspace::default())?;
+        app.show_hidden.set(true);
+        let pane = &app.panes[0];
+        let fill = |names: &[&str], restore| {
+            let entries = names.iter().map(|name| Entry {
+                name: wide(name).into_boxed_slice(),
+                directory: false,
+                size: 0,
+                modified: FILETIME::default(),
+                attributes: 0,
+            });
+            let entries = Arc::new(entries.collect());
+            pane.listing.replace(Listing {
+                path: PathBuf::from(r"C:\Work"),
+                complete: true,
+                entries,
+                restore,
+                ..Listing::default()
+            });
+            app.request_view(0, true);
+        };
+        let state = || {
+            let listing = pane.listing.borrow();
+            let name = |row| listing.rows.get(row).unwrap().filename();
+            let focused = send(
+                pane.list,
+                LVM_GETNEXTITEM,
+                usize::MAX,
+                LVNI_FOCUSED as isize,
+            );
+            let selected = pane.selection().map(name).collect::<Vec<_>>();
+            (selected, name(focused as usize))
+        };
+        fill(&["a", "b", "c", "d", "e"], None);
+        for row in [1, 2, 4] {
+            item_state(pane.list, row, LVIS_SELECTED, LVIS_SELECTED);
+        }
+        item_state(pane.list, 2, LVIS_FOCUSED, LVIS_FOCUSED);
+        app.capture_tab(0);
+        let saved = pane.navigation.borrow().current().location.anchors.clone();
+
+        // "b" is gone and "bc" is new since the folder was last open.
+        fill(&["a", "bc", "c", "d", "e"], Some(saved));
+        assert_eq!(state(), (vec!["c".into(), "e".into()], "c".into()));
         unsafe { DestroyWindow(window)? };
         Ok(())
     }

@@ -27,7 +27,7 @@ cargo build --release --locked
 .\target\release\filehelm.exe
 ```
 
-The first launch opens your user profile on the left and the working directory on the right. Later launches restore the open tabs and selected tab in each pane, saved folder pairs, the divider, and the theme from your Windows user settings. Pass up to two paths to override the active tabs for launch. Quote paths that contain spaces.
+The first launch opens your user profile on the left and the working directory on the right. Later launches open the way you left Filehelm: the window's size and position, whether it was maximized, the active pane, the open tabs and selected tab in each pane, the selected files and folders, saved folder pairs, the divider, and the theme. If the window's monitor is no longer connected, it opens on one that is. This is saved in your Windows user settings when you close Filehelm. Pass up to two paths to override the active tabs for launch. Quote paths that contain spaces.
 
 ```powershell
 .\target\release\filehelm.exe "$env:USERPROFILE\Documents" "D:\Archive"
@@ -90,7 +90,7 @@ Click a drive button above a pane’s path field to open that drive’s root in 
 
 You can double-click a row to open it, click the name of a selected file or folder a second time after a short pause to rename it in place (**Enter** saves, **Esc** cancels), right-click to toggle selection or hold and drag with the right mouse button to select multiple rows, hold right-click briefly (or press **Shift+F10** / the Menu key) for the context menu (including **Open in File Explorer**, **Open in Terminal**, **Copy path**, and **Properties**), use Ctrl or Shift to select multiple rows, and drag the divider to resize the panes. The active pane is marked above its path field. The View menu offers System, Light, and Dark themes.
 
-Each tab remembers its folder, sort, filter, scroll position, and focused item. A single selected item is restored when it is still visible. Reopening a tab reloads its folder. Each pane keeps at least one tab, supports up to 32 tabs, and keeps Back/Forward history for the current session.
+Each tab remembers its folder, sort, filter, scroll position, and focused item. Selected items are restored when they are still visible. A very large selection, roughly 25,000 items or more, isn't kept. Reopening a tab reloads its folder. Each pane keeps at least one tab, supports up to 32 tabs, and keeps Back/Forward history for the current session.
 
 Use **Pairs…** to preview the left and right paths for a saved pair. Opening a pair navigates the two active tabs and leaves the other tabs available. The picker also lets you save or remove a pair. Press **Ctrl+B** (or choose **View → Bookmarks…**) to jump just the active pane to Windows Known Folders (**User Profile**, **Desktop**, **Downloads**, **Documents**) or your saved single-folder bookmarks. Press **Ctrl+U** to swap the two active panes, **Ctrl+=** to open the active folder in the opposite pane, **Num +** / **Num -** to select or deselect items by wildcard pattern (e.g. `*.png`), and **Num \*** or **Ctrl+Shift+I** to invert the selection.
 

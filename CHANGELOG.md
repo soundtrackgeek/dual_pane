@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-rc.26] - 2027-01-02
+
+### Added
+
+- Filehelm now reopens the way you left it. The window returns to its size and position, maximized if it was, and the pane you were using is active again. If its monitor is no longer connected, the window opens on one that is.
+- Tabs now remember every selected file and folder instead of only a single one, both after a restart and when you switch tabs or go Back and Forward.
+
 ## [1.0.0-rc.25] - 2027-01-02
 
 ### Added

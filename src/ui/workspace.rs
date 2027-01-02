@@ -1,6 +1,7 @@
 use super::*;
 
-use navigation::{Bookmark, MAX_BOOKMARKS, MAX_PAIRS, MAX_TABS, SavedPair, Tab};
+use navigation::{Bookmark, MAX_BOOKMARKS, MAX_PAIRS, MAX_TABS, SELECTION_LIMIT, SavedPair, Tab};
+use placement::Placement;
 
 const KEY: PCWSTR = w!("Software\\DualPane");
 const VALUE: PCWSTR = w!("Workspace");
@@ -12,6 +13,8 @@ pub struct Workspace {
     pub split: f32,
     pub theme: Theme,
     pub show_hidden: bool,
+    pub active_pane: usize,
+    pub window: Option<Placement>,
     pub persist: bool,
 }
 
@@ -28,6 +31,8 @@ impl Default for Workspace {
             split: 0.5,
             theme: Theme::System,
             show_hidden: false,
+            active_pane: 0,
+            window: None,
             persist: true,
         }
     }
@@ -76,7 +81,7 @@ impl Workspace {
             .ok()
             .ok()?;
         }
-        if size == 0 || size > 9 * 1024 * 1024 || size % 2 != 0 {
+        if size == 0 || size > 16 * 1024 * 1024 || size % 2 != 0 {
             return None;
         }
         let mut data = vec![0_u16; size as usize / 2];
@@ -125,7 +130,7 @@ impl Workspace {
             Theme::Light => "light",
             Theme::Dark => "dark",
         };
-        let mut data = wide("v5");
+        let mut data = wide("v6");
         data.extend(wide(theme));
         data.extend(wide(self.split.to_string()));
         // REG_MULTI_SZ uses an empty string as its terminator. Prefix each
@@ -135,10 +140,12 @@ impl Workspace {
             data.extend_from_slice(field);
             data.push(0);
         };
+        // The active tabs always keep their selections. The others share what is left.
+        let mut background = SELECTION_LIMIT;
         for pane in &self.panes {
             write(&digits(pane.items.len()));
             write(&digits(pane.active));
-            for tab in &pane.items {
+            for (index, tab) in pane.items.iter().enumerate() {
                 write(&digits(encode_sort(tab.sort)));
                 let place = &tab.location;
                 write(&units(&place.path));
@@ -148,7 +155,15 @@ impl Workspace {
                 write(&digits(place.anchors.top_index));
                 write(&place.anchors.top);
                 write(&place.anchors.focused);
-                write(&place.anchors.selected);
+                let selected = &place.anchors.selected;
+                if index == pane.active {
+                    write(selected);
+                } else if let Some(left) = background.checked_sub(selected.len()) {
+                    background = left;
+                    write(selected);
+                } else {
+                    write(&[]);
+                }
             }
         }
         write(&digits(self.pairs.len()));
@@ -164,6 +179,10 @@ impl Workspace {
             write(&units(&bookmark.name));
             write(&units(&bookmark.path));
         }
+        write(&digits(self.active_pane));
+        write(&units(
+            self.window.map(Placement::encode).unwrap_or_default(),
+        ));
         data.push(0);
         data
     }
@@ -184,7 +203,7 @@ impl Workspace {
         if !split.is_finite() {
             return None;
         }
-        let (panes, pairs, bookmarks, show_hidden) = match version.as_str() {
+        let (panes, pairs, bookmarks, show_hidden, active_pane, window) = match version.as_str() {
             "v1" => {
                 let left = decode_sort(parts.next()?)?;
                 let right = decode_sort(parts.next()?)?;
@@ -196,9 +215,11 @@ impl Workspace {
                     Vec::new(),
                     Vec::new(),
                     false,
+                    0,
+                    None,
                 )
             }
-            "v2" | "v3" | "v4" | "v5" => {
+            "v2" | "v3" | "v4" | "v5" | "v6" => {
                 let mut read = || parts.next()?.strip_prefix(&[b'+' as u16]);
                 let archive = version != "v2";
                 let panes = [
@@ -220,7 +241,7 @@ impl Workspace {
                         paths: [folder(read()?)?, folder(read()?)?],
                     });
                 }
-                let show_hidden = if matches!(version.as_str(), "v4" | "v5") {
+                let show_hidden = if matches!(version.as_str(), "v4" | "v5" | "v6") {
                     match number(read()?)? {
                         0 => false,
                         1 => true,
@@ -229,7 +250,7 @@ impl Workspace {
                 } else {
                     false
                 };
-                let bookmarks = if version == "v5" {
+                let bookmarks = if matches!(version.as_str(), "v5" | "v6") {
                     let count = number(read()?)?;
                     if count > MAX_BOOKMARKS {
                         return None;
@@ -249,7 +270,18 @@ impl Workspace {
                 } else {
                     Vec::new()
                 };
-                (panes, pairs, bookmarks, show_hidden)
+                let (active_pane, window) = if version == "v6" {
+                    let active = number(read()?)?;
+                    if active > 1 {
+                        return None;
+                    }
+                    // A damaged position shouldn't cost the rest of the workspace.
+                    let window = String::from_utf16(read()?).ok()?;
+                    (active, Placement::decode(&window))
+                } else {
+                    (0, None)
+                };
+                (panes, pairs, bookmarks, show_hidden, active_pane, window)
             }
             _ => return None,
         };
@@ -260,6 +292,8 @@ impl Workspace {
             split: split.clamp(0.30, 0.70),
             theme,
             show_hidden,
+            active_pane,
+            window,
             persist: true,
         })
     }
@@ -330,9 +364,10 @@ fn decode_tabs<'a>(read: &mut impl FnMut() -> Option<&'a [u16]>, archive: bool) 
         let query = read()?;
         let top_index = number(read()?)?;
         let [top, focused, selected] = [read()?, read()?, read()?];
-        if [query, top, focused, selected]
+        if [query, top, focused]
             .into_iter()
             .any(|field| field.len() > 255)
+            || selected.len() > SELECTION_LIMIT
         {
             return None;
         }
@@ -471,9 +506,23 @@ mod tests {
             path: folder,
         });
         workspace.show_hidden = true;
+        workspace.active_pane = 1;
+        workspace.window = Placement::decode("-1200,40,-100,800,1");
+        assert!(workspace.window.is_some());
+        let names = (0..500).map(|n| format!("å{n}.txt")).collect::<Vec<_>>();
+        let tabs = &mut workspace.panes[0].items;
+        tabs[1].location.anchors.selected = units(names.join("/"));
+        tabs[0].location.anchors.selected = vec![b'a' as u16; SELECTION_LIMIT + 1];
         let data = workspace.encode();
         let saved = Workspace::decode(&data).unwrap();
         assert!(saved.show_hidden);
+        assert_eq!(saved.active_pane, 1);
+        assert_eq!(saved.window, workspace.window);
+        let selected = saved.panes[0].current().location.anchors.selected_names();
+        assert!(selected.eq(names.iter().map(units)));
+        // A background tab gives up a selection that doesn't fit.
+        let background = &saved.panes[0].items[0].location.anchors;
+        assert!(background.selected.is_empty());
         assert_eq!(saved.panes[0].items.len(), 2);
         assert_eq!(saved.panes[0].active, 1);
         assert_eq!(

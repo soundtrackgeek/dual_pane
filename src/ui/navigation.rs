@@ -10,11 +10,16 @@ pub const MAX_TABS: usize = 32;
 pub const MAX_PAIRS: usize = 32;
 pub const MAX_BOOKMARKS: usize = 32;
 const HISTORY_LIMIT: usize = 32;
+/// The most UTF-16 units of selected names that a tab remembers.
+pub const SELECTION_LIMIT: usize = 512 * 1024;
+/// Separates selected names. Neither Windows nor ZIP names can contain it.
+const NAME_SEPARATOR: u16 = b'/' as u16;
 
 #[derive(Clone, Default)]
 pub struct Anchors {
     pub top: Vec<u16>,
     pub focused: Vec<u16>,
+    /// The selected names, separated by `/`.
     pub selected: Vec<u16>,
     pub top_index: usize,
 }
@@ -25,6 +30,12 @@ impl Anchors {
             && self.focused.is_empty()
             && self.selected.is_empty()
             && self.top_index == 0
+    }
+
+    pub fn selected_names(&self) -> impl Iterator<Item = &[u16]> {
+        self.selected
+            .split(|&unit| unit == NAME_SEPARATOR)
+            .filter(|name| !name.is_empty())
     }
 }
 
@@ -218,12 +229,18 @@ impl App {
                     entry.name[..entry.name.len() - 1].to_vec()
                 })
             };
-            let selected = if pane.count() == 1 {
-                pane.selection().next().map_or_else(Vec::new, name_at)
-            } else {
-                // A bulk selection can be large. Return to its focused row without selecting a subset.
-                Vec::new()
-            };
+            let mut selected = Vec::new();
+            for row in pane.selection() {
+                if !selected.is_empty() {
+                    selected.push(NAME_SEPARATOR);
+                }
+                selected.extend(name_at(row));
+                if selected.len() > SELECTION_LIMIT {
+                    // Return to the focused row without selecting a subset.
+                    selected.clear();
+                    break;
+                }
+            }
             Anchors {
                 top: name_at(top),
                 focused: name_at(focused as usize),
