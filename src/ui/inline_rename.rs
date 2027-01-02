@@ -216,6 +216,9 @@ mod tests {
             if done() {
                 return true;
             }
+            if focus_lost() {
+                return false;
+            }
             if start.elapsed() > limit {
                 return false;
             }
@@ -223,8 +226,43 @@ mod tests {
         }
     }
 
+    struct CloseOnDrop(HWND);
+
+    impl Drop for CloseOnDrop {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    fn focus_lost() -> bool {
+        unsafe { GetFocus() }.0.is_null()
+    }
+
+    /// Fails the test, unless another window took the focus, which ends any edit.
+    macro_rules! ensure {
+        ($condition:expr) => {
+            if !$condition {
+                assert!(focus_lost(), "{}", stringify!($condition));
+                return Ok(false);
+            }
+        };
+    }
+
     #[test]
     fn clicking_a_selected_name_again_renames_it_in_place() -> Result<()> {
+        // Other tests and programs open windows too, so an interrupted attempt starts over.
+        for _ in 0..15 {
+            if rename_in_place()? {
+                return Ok(());
+            }
+        }
+        panic!("other windows kept taking the focus");
+    }
+
+    /// Returns false if another window took the focus.
+    fn rename_in_place() -> Result<bool> {
         const WAIT: Duration = Duration::from_secs(20);
         let root = tempfile::tempdir().unwrap();
         let folder = std::path::absolute(root.path()).unwrap();
@@ -234,6 +272,7 @@ mod tests {
         let _apartment = shell::Apartment::enter()?;
         let window = create_window()?;
         let app = attach(window, &Workspace::default())?;
+        let _closed = CloseOnDrop(window);
         unsafe {
             let _ = ShowWindow(window, SW_SHOW);
         }
@@ -244,7 +283,7 @@ mod tests {
             let listing = pane.listing.borrow();
             listing.disk_ready() && listing.rows.iter().any(|row| row.filename() == name)
         };
-        assert!(pump(&app, || listed("one.tar.txt"), WAIT));
+        ensure!(pump(&app, || listed("one.tar.txt"), WAIT));
         let row_of = |name: &str| {
             let listing = pane.listing.borrow();
             listing.rows.iter().position(|row| row.filename() == name)
@@ -276,46 +315,44 @@ mod tests {
         };
         let enter = |name: &str| unsafe {
             let text = wide(name);
-            SetWindowTextW(control(), PCWSTR(text.as_ptr())).unwrap();
+            let _ = SetWindowTextW(control(), PCWSTR(text.as_ptr()));
         };
 
         // The first click only selects.
         click();
-        assert!(!pump(&app, editing, slow));
-        assert_eq!(pane.count(), 1);
+        ensure!(!pump(&app, editing, slow));
+        ensure!(pane.count() == 1);
 
         // A second click edits the name, with the extension left unselected.
         click();
-        assert!(pump(&app, editing, WAIT));
-        assert!(!pump(&app, || false, Duration::from_millis(50)));
-        assert_eq!(window_text(control()), "one.tar.txt");
+        ensure!(pump(&app, editing, WAIT));
+        ensure!(!pump(&app, || false, Duration::from_millis(50)));
+        ensure!(window_text(control()) == "one.tar.txt");
         let selection = send(control(), EM_GETSEL, 0, 0);
-        assert_eq!((selection & 0xffff, selection >> 16), (0, 7));
+        ensure!((selection & 0xffff, selection >> 16) == (0, 7));
 
         // A folder change doesn't disturb typing. Escape keeps the old name.
         enter("half typed");
         std::fs::write(folder.join("new.txt"), b"").unwrap();
         app.refresh(0);
         let held = || !app.inline_rename.deferred.borrow().is_empty();
-        assert!(pump(&app, held, WAIT));
-        assert_eq!(window_text(control()), "half typed");
+        ensure!(pump(&app, held, WAIT));
+        ensure!(window_text(control()) == "half typed");
         press(VK_ESCAPE);
-        assert!(pump(&app, || listed("new.txt"), WAIT));
-        assert!(!editing() && folder.join("one.tar.txt").exists());
+        ensure!(pump(&app, || listed("new.txt"), WAIT));
+        ensure!(!editing() && folder.join("one.tar.txt").exists());
 
         // Enter renames the file and keeps it selected.
         let row = row_of("one.tar.txt").unwrap();
         send(pane.list, LVM_EDITLABELW, row, 0);
-        assert!(editing());
+        ensure!(editing());
         enter("zebra.txt");
         press(VK_RETURN);
-        assert!(pump(&app, || listed("zebra.txt"), WAIT));
-        assert!(folder.join("zebra.txt").exists() && !folder.join("one.tar.txt").exists());
-        assert_eq!(
-            pane.selected_paths().1,
-            [folder.join("zebra.txt")],
-            "the renamed file stays selected"
-        );
+        // The folder can list the new name before the operation reports back.
+        let renamed = || listed("zebra.txt") && !app.operation_active.get();
+        ensure!(pump(&app, renamed, WAIT));
+        ensure!(folder.join("zebra.txt").exists() && !folder.join("one.tar.txt").exists());
+        ensure!(pane.selected_paths().1 == [folder.join("zebra.txt")]);
 
         // A rejected name can be corrected, even after clicking in the other pane.
         let rejected = Edit {
@@ -332,16 +369,15 @@ mod tests {
             LVIS_SELECTED,
         );
         app.resume_inline_rename(&rejected, OsStr::new("bad?.txt"));
-        assert!(editing());
-        assert_eq!(window_text(control()), "bad?.txt");
+        ensure!(editing());
+        ensure!(window_text(control()) == "bad?.txt");
         press(VK_ESCAPE);
-        assert!(pump(&app, || !editing(), WAIT));
+        ensure!(pump(&app, || !editing(), WAIT));
 
         // A click made in another folder doesn't start an edit here.
         app.inline_rename.clicked.set(Some((0, usize::MAX)));
         send(pane.list, LVM_EDITLABELW, 0, 0);
-        assert!(!editing());
-        unsafe { DestroyWindow(window)? };
-        Ok(())
+        ensure!(!editing());
+        Ok(true)
     }
 }
