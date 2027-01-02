@@ -139,8 +139,7 @@ impl Workspace {
             write(&digits(pane.items.len()));
             write(&digits(pane.active));
             for tab in &pane.items {
-                let sort = tab.sort.column.index() * 2 + usize::from(tab.sort.descending);
-                write(&digits(sort));
+                write(&digits(encode_sort(tab.sort)));
                 let place = &tab.location;
                 write(&units(&place.path));
                 let archive = place.archive.as_ref().map(|folder| format!("z{folder}"));
@@ -283,10 +282,26 @@ fn folder(value: &[u16]) -> Option<PathBuf> {
     (value.len() <= 32767 && path.is_absolute()).then_some(path)
 }
 
+/// Saved column numbers are positions in this list. Add new columns at the end.
+const SAVED_COLUMNS: [Column; 4] = [
+    Column::Name,
+    Column::Size,
+    Column::Modified,
+    Column::Extension,
+];
+
+fn encode_sort(sort: Sort) -> usize {
+    let column = SAVED_COLUMNS
+        .iter()
+        .position(|&column| column == sort.column)
+        .unwrap_or_default();
+    column * 2 + usize::from(sort.descending)
+}
+
 fn decode_sort(value: &[u16]) -> Option<Sort> {
     let code = number(value)?;
     Some(Sort {
-        column: Column::from_index(code / 2)?,
+        column: *SAVED_COLUMNS.get(code / 2)?,
         descending: !code.is_multiple_of(2),
     })
 }
@@ -370,6 +385,24 @@ mod tests {
         assert_eq!(saved.split, 0.615);
         assert!(matches!(saved.theme, Theme::Dark));
         assert!(Workspace::decode(&data[..5]).is_none());
+    }
+
+    #[test]
+    fn saved_sorts_keep_their_numbers() {
+        for (code, column) in [
+            (0, Column::Name),
+            (2, Column::Size),
+            (4, Column::Modified),
+            (6, Column::Extension),
+        ] {
+            for descending in [false, true] {
+                let code = code + usize::from(descending);
+                let sort = Sort { column, descending };
+                assert_eq!(encode_sort(sort), code);
+                assert!(decode_sort(&digits(code)) == Some(sort));
+            }
+        }
+        assert!(decode_sort(&digits(8)).is_none());
     }
 
     #[test]

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.0-rc.25] - 2027-01-02
+
+### Added
+
+- File lists now have an **Ext** column before **Size**. Click it, press **Ctrl+4**, or choose **View → Sort by extension** to sort by file extension. Click again to reverse the order.
+
+### Changed
+
+- After sorting or filtering, a selected file that would be off the first page now appears in the middle of the list instead of at the bottom edge, so you can see the files around it.
+
 ## [1.0.0-rc.24] - 2027-01-02
 
 ### Added

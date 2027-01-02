@@ -176,7 +176,7 @@ impl App {
             let _ = EnableWindow(open, !in_archive);
         }
         set_text(control(panel, NAME), item.entry.filename());
-        let modified = item.entry.detail(2);
+        let modified = item.entry.detail(Column::Modified);
         let size = format!("{} bytes", grouped(item.entry.size));
         set_text(
             control(panel, DETAILS),

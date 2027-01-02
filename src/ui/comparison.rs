@@ -971,7 +971,11 @@ impl Dialog<'_> {
                                 if entry.directory {
                                     "Folder".to_owned()
                                 } else {
-                                    format!("{} · {}", entry.detail(1), entry.detail(2))
+                                    format!(
+                                        "{} · {}",
+                                        entry.detail(Column::Size),
+                                        entry.detail(Column::Modified)
+                                    )
                                 }
                             },
                         );

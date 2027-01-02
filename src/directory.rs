@@ -13,7 +13,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, HANDLE, SYSTEMTIME},
-        Globalization::{FIND_FROMSTART, FindStringOrdinal},
+        Globalization::{CSTR_EQUAL, CompareStringOrdinal, FIND_FROMSTART, FindStringOrdinal},
         Storage::FileSystem::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
             FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch,
@@ -55,11 +55,21 @@ impl Entry {
         u64::from(self.modified.dwHighDateTime) << 32 | u64::from(self.modified.dwLowDateTime)
     }
 
-    pub fn detail(&self, column: i32) -> String {
+    /// The text after the last dot. Folders and names such as `.gitignore` have none.
+    pub fn extension(&self) -> &[u16] {
+        let name = &self.name[..self.name.len() - 1];
+        match name.iter().rposition(|&unit| unit == u16::from(b'.')) {
+            Some(dot) if dot > 0 && !self.directory => &name[dot + 1..],
+            _ => &[],
+        }
+    }
+
+    pub fn detail(&self, column: Column) -> String {
         match column {
-            1 if !self.directory => format_column_size(self.size),
-            2 => display_time(self.modified),
-            _ => String::new(),
+            Column::Extension => String::from_utf16_lossy(self.extension()),
+            Column::Size if !self.directory => format_column_size(self.size),
+            Column::Modified => display_time(self.modified),
+            Column::Name | Column::Size => String::new(),
         }
     }
 }
@@ -180,17 +190,21 @@ pub fn grouped(number: u64) -> String {
     out
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+/// The columns of a file list, from left to right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Column {
     #[default]
     Name,
+    Extension,
     Size,
     Modified,
 }
 
 impl Column {
+    pub const ALL: [Self; 4] = [Self::Name, Self::Extension, Self::Size, Self::Modified];
+
     pub fn from_index(index: usize) -> Option<Self> {
-        [Self::Name, Self::Size, Self::Modified].get(index).copied()
+        Self::ALL.get(index).copied()
     }
 
     pub fn index(self) -> usize {
@@ -276,6 +290,13 @@ fn project(
                 let key = match sort.column {
                     Column::Name => {
                         let ord = a.cmp(&b);
+                        if sort.descending { ord.reverse() } else { ord }
+                    }
+                    Column::Extension => {
+                        let ord = unsafe {
+                            CompareStringOrdinal(left.extension(), right.extension(), true)
+                        };
+                        let ord = ord.0.cmp(&CSTR_EQUAL.0);
                         if sort.descending { ord.reverse() } else { ord }
                     }
                     Column::Size if !left.directory => {
@@ -847,6 +868,69 @@ mod tests {
                 .unwrap()
             ),
             ["Alpha", "Gamma", "Beta"],
+        );
+    }
+
+    #[test]
+    fn sorts_by_extension_and_keeps_name_order_within_each() {
+        let entry = |name, directory| Entry {
+            name: wide(name).into_boxed_slice(),
+            directory,
+            size: 0,
+            attributes: 0,
+            modified: FILETIME::default(),
+        };
+        let entries = Arc::new(vec![
+            entry("a.folder", true),
+            entry("b", true),
+            entry(".gitignore", false),
+            entry("a.txt", false),
+            entry("b.MSI", false),
+            entry("c.tar.gz", false),
+            entry("d.msi", false),
+            entry("LICENSE", false),
+        ]);
+        let extensions = entries
+            .iter()
+            .map(|entry| entry.detail(Column::Extension))
+            .collect::<Vec<_>>();
+        assert_eq!(extensions, ["", "", "", "txt", "MSI", "gz", "msi", ""]);
+        let names = |descending| {
+            let sort = Sort {
+                column: Column::Extension,
+                descending,
+            };
+            project(entries.clone(), sort, &[], true, None, || true)
+                .unwrap()
+                .iter()
+                .map(Entry::filename)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(false),
+            [
+                "a.folder",
+                "b",
+                ".gitignore",
+                "LICENSE",
+                "c.tar.gz",
+                "b.MSI",
+                "d.msi",
+                "a.txt"
+            ],
+        );
+        assert_eq!(
+            names(true),
+            [
+                "a.folder",
+                "b",
+                "a.txt",
+                "b.MSI",
+                "d.msi",
+                "c.tar.gz",
+                ".gitignore",
+                "LICENSE"
+            ],
         );
     }
 

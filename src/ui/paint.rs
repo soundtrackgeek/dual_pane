@@ -364,16 +364,17 @@ impl App {
             // Reserve the scrollbar width so a newly populated list keeps its columns stable.
             let scroll = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi.get()) };
             let column_space = (right - left - scroll - 3).max(0);
-            let (size, modified) = if right - left < s(305) {
+            let (extension, size, modified) = if right - left < s(390) {
                 (
-                    (column_space * 23 / 100).min(s(61)),
-                    (column_space * 40 / 100).min(s(122)),
+                    (column_space * 15 / 100).min(s(54)),
+                    (column_space * 21 / 100).min(s(61)),
+                    (column_space * 37 / 100).min(s(132)),
                 )
             } else {
-                (s(82), s(148))
+                (s(58), s(82), s(148))
             };
-            let name = column_space - size - modified;
-            for (column, width) in [name, size, modified].into_iter().enumerate() {
+            let name = column_space - extension - size - modified;
+            for (column, width) in [name, extension, size, modified].into_iter().enumerate() {
                 send(pane.list, LVM_SETCOLUMNWIDTH, column, width as isize);
             }
         }
@@ -798,10 +799,11 @@ impl App {
                     },
                     p.edge,
                 );
-                let (text, align) = match header.dwItemSpec {
-                    0 => ("Name", DT_LEFT),
-                    1 => ("Size", DT_RIGHT),
-                    _ => ("Modified", DT_LEFT),
+                let (text, align) = match Column::from_index(header.dwItemSpec) {
+                    Some(Column::Name) => ("Name", DT_LEFT),
+                    Some(Column::Extension) => ("Ext", DT_LEFT),
+                    Some(Column::Size) => ("Size", DT_RIGHT),
+                    Some(Column::Modified) | None => ("Modified", DT_LEFT),
                 };
                 let sort = self
                     .panes
@@ -845,7 +847,7 @@ impl App {
                 if send(
                     header.hdr.hwndFrom,
                     HDM_GETITEMRECT,
-                    2,
+                    Column::Modified.index(),
                     (&mut last as *mut RECT) as isize,
                 ) != 0
                 {

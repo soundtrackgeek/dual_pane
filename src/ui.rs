@@ -83,9 +83,11 @@ const CREATE_FOLDER: u16 = 106;
 const RECYCLE: u16 = 107;
 const COMPARE: u16 = 108;
 const TRANSFERS: u16 = 109;
-const SORT_NAME: u16 = 114;
-const SORT_SIZE: u16 = 115;
-const SORT_MODIFIED: u16 = 116;
+// The sort commands follow the order of `Column`.
+const SORT_NAME: u16 = 236;
+const SORT_EXTENSION: u16 = 237;
+const SORT_SIZE: u16 = 238;
+const SORT_MODIFIED: u16 = 239;
 const SYSTEM: u16 = 110;
 const LIGHT: u16 = 111;
 const DARK: u16 = 112;
@@ -649,6 +651,7 @@ impl Pane {
         }
         for (index, (label, format)) in [
             (w!("Name"), LVCFMT_LEFT),
+            (w!("Ext"), LVCFMT_LEFT),
             (w!("Size"), LVCFMT_RIGHT),
             (w!("Modified"), LVCFMT_LEFT),
         ]
@@ -817,6 +820,7 @@ impl App {
             menu_label(menu, context_menu::PROPERTIES, w!("Pr&operties\tAlt+Enter"))?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
             menu_label(menu, SORT_NAME, w!("Sort by &name\tCtrl+1"))?;
+            menu_label(menu, SORT_EXTENSION, w!("Sort by e&xtension\tCtrl+4"))?;
             menu_label(menu, SORT_SIZE, w!("Sort by si&ze\tCtrl+2"))?;
             menu_label(menu, SORT_MODIFIED, w!("Sort by &modified\tCtrl+3"))?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
@@ -1314,7 +1318,7 @@ impl App {
         let pane = &self.panes[index];
         let sort = pane.listing.borrow().sort;
         let header = HWND(send(pane.list, LVM_GETHEADER, 0, 0) as _);
-        for column in 0..3 {
+        for column in 0..Column::ALL.len() {
             let mut item = HDITEMW {
                 mask: HDI_FORMAT,
                 ..Default::default()
@@ -1722,7 +1726,10 @@ impl App {
                 let top = top_row.unwrap_or_else(|| fallback_top.min(total - 1));
                 scroll_to(pane.list, top);
             } else {
-                scroll_to(pane.list, 0);
+                // Show the rows around an item that isn't on the first page.
+                let page = send(pane.list, LVM_GETCOUNTPERPAGE, 0, 0).max(0) as usize;
+                let top = if focus < page { 0 } else { focus - page / 2 };
+                scroll_to(pane.list, top);
                 send(pane.list, LVM_ENSUREVISIBLE, focus, 0);
             }
         }
@@ -2213,6 +2220,7 @@ impl App {
             VK_1 if ctrl => self.sort_by(active, Column::Name),
             VK_2 if ctrl => self.sort_by(active, Column::Size),
             VK_3 if ctrl => self.sort_by(active, Column::Modified),
+            VK_4 if ctrl => self.sort_by(active, Column::Extension),
             VK_A if ctrl && in_list => {
                 if pane.listing.borrow().ready() {
                     item_state(pane.list, usize::MAX, LVIS_SELECTED, LVIS_SELECTED);
@@ -2312,9 +2320,10 @@ impl App {
                             .map_or(-1, |icons| icons.for_entry(&entry.name, entry.directory));
                     }
                     if item.mask.contains(LVIF_TEXT) {
-                        if item.iSubItem == 0 {
+                        let column = Column::from_index(item.iSubItem as usize).unwrap_or_default();
+                        if column == Column::Name {
                             copy_text(item, &entry.name);
-                        } else if item.iSubItem == 1 && entry.directory {
+                        } else if column == Column::Size && entry.directory {
                             if let Some(size) = listing.folder_sizes.get(&entry.name) {
                                 copy_text(item, &wide(format_column_size(size.bytes)));
                             } else if listing.sizing_folders.contains(&entry.name) {
@@ -2323,7 +2332,7 @@ impl App {
                                 copy_text(item, &[0]);
                             }
                         } else {
-                            copy_text(item, &wide(entry.detail(item.iSubItem)));
+                            copy_text(item, &wide(entry.detail(column)));
                         }
                     }
                 } else if item.mask.contains(LVIF_TEXT) {
@@ -3057,6 +3066,81 @@ mod tests {
     }
 
     #[test]
+    fn sorting_by_extension_keeps_the_selected_file_in_view() -> Result<()> {
+        let _apartment = shell::Apartment::enter()?;
+        let window = create_window()?;
+        let app = attach(window, &Workspace::default())?;
+        let pane = &app.panes[0];
+        let file = |name: String| Entry {
+            name: wide(name).into_boxed_slice(),
+            directory: false,
+            size: 0,
+            modified: FILETIME::default(),
+            attributes: 0,
+        };
+        let mut entries = vec![file("000.msi".into())];
+        for extension in ["aaa", "zzz"] {
+            entries
+                .extend((0..300).map(|number| file(format!("{extension}{number:03}.{extension}"))));
+        }
+        entries.push(file("zzz999.msi".into()));
+        let location = pane.listing.borrow().location;
+        pane.listing.replace(Listing {
+            path: PathBuf::from(r"C:\Work"),
+            location,
+            complete: true,
+            ..Listing::default()
+        });
+        pane.listing.borrow_mut().entries = Arc::new(entries);
+        app.show_hidden.set(true);
+        app.request_view(0, false);
+        for state in [LVIS_SELECTED, LVIS_FOCUSED] {
+            item_state(pane.list, 0, state, state);
+        }
+
+        let header = HWND(send(pane.list, LVM_GETHEADER, 0, 0) as _);
+        for _ in 0..2 {
+            let click = NMLISTVIEW {
+                hdr: NMHDR {
+                    hwndFrom: pane.list,
+                    idFrom: 0,
+                    code: LVN_COLUMNCLICK,
+                },
+                iItem: -1,
+                iSubItem: Column::Extension.index() as i32,
+                ..Default::default()
+            };
+            send(window, WM_NOTIFY, 0, &raw const click as isize);
+            let started = std::time::Instant::now();
+            while pane.listing.borrow().projecting {
+                assert!(started.elapsed() < std::time::Duration::from_secs(20));
+                send(window, WAKE, 0, 0);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let selected = pane.selection().collect::<Vec<_>>();
+            assert_eq!(selected.len(), 1);
+            let row = selected[0];
+            let listing = pane.listing.borrow();
+            assert_eq!(listing.rows.get(row).unwrap().filename(), "000.msi");
+            assert_eq!(row, 300);
+            let focused = send(
+                pane.list,
+                LVM_GETNEXTITEM,
+                usize::MAX,
+                LVNI_FOCUSED as isize,
+            );
+            assert_eq!(focused, row as isize);
+            // The other .msi file, sorted right below it, is in view too.
+            let top = send(pane.list, LVM_GETTOPINDEX, 0, 0) as usize;
+            let page = send(pane.list, LVM_GETCOUNTPERPAGE, 0, 0) as usize;
+            assert!(top < row && row + 1 < top + page, "{top} {row} {page}");
+        }
+        assert_eq!(send(header, HDM_GETITEMCOUNT, 0, 0), 4);
+        unsafe { DestroyWindow(window)? };
+        Ok(())
+    }
+
+    #[test]
     fn altgr_characters_do_not_trigger_ctrl_shortcuts() -> Result<()> {
         let _apartment = shell::Apartment::enter()?;
         let window = create_window()?;
@@ -3067,7 +3151,7 @@ mod tests {
         keys[VK_CONTROL.0 as usize] = 0x80;
         keys[VK_MENU.0 as usize] = 0x80;
         unsafe { SetKeyboardState(&keys)? };
-        for key in [VK_2, VK_3, VK_M] {
+        for key in [VK_2, VK_3, VK_4, VK_M] {
             assert!(!app.key(filter, key.0));
         }
         assert_eq!(column(), Column::Name.index());
@@ -3075,6 +3159,8 @@ mod tests {
         unsafe { SetKeyboardState(&keys)? };
         assert!(app.key(filter, VK_2.0));
         assert_eq!(column(), Column::Size.index());
+        assert!(app.key(filter, VK_4.0));
+        assert_eq!(column(), Column::Extension.index());
         unsafe {
             SetKeyboardState(&[0; 256])?;
             DestroyWindow(window)?;
@@ -3122,8 +3208,9 @@ mod tests {
                         assert!(more.left >= list.left && more.right <= list.right + 1);
                         assert_eq!(path.bottom - path.top, 20 * dpi / 96);
                         assert!(path.right - path.left >= 60 * dpi / 96);
-                        let widths = [0, 1, 2]
-                            .map(|column| send(pane.list, LVM_GETCOLUMNWIDTH, column, 0) as i32);
+                        let widths = Column::ALL.map(|column| {
+                            send(pane.list, LVM_GETCOLUMNWIDTH, column.index(), 0) as i32
+                        });
                         assert!(widths.iter().all(|width| *width > 0));
                         assert!(widths.iter().sum::<i32>() <= list.right - list.left);
                     }
